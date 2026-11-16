@@ -7,12 +7,14 @@
 
 
 // Message structs
-struct AuxCmd {
-  float rotary;
-  float lin;
-  float polisher;
-  float emergency;
-  bool valid;
+// Latest values set by the PC (@T/@R/@L/@P/@E); each stays until changed
+struct PcCmd {
+  float vx;       // forward, m/s
+  float wz;       // turn, rad/s, positive = counter-clockwise (left)
+  int rotary;     // -100..100
+  int linear;     // -1, 0, 1
+  bool polisher;
+  bool estop;
 };
 
 struct LinakReading {
@@ -20,19 +22,25 @@ struct LinakReading {
   float pos_mm;
 };
 
+// One GA500 Modbus read: first register and how many (declared here so the
+// Arduino-generated prototypes can see it)
+struct Ga500Read {
+  uint16_t reg;
+  uint8_t count;
+};
+
 struct CmdVel {
   float vx;
   float wz;
   bool valid;
+  bool exact;  // true = real units from the PC (no stick deadband/rescale)
 };
 
 
 // Pin definitions
-#define DE_RE_PIN 43
+#define DE_RE_PIN 42
 #define polisher_S1 46
 #define polisher_S2 48
-#define linact_fwd_pin 36
-#define linact_bwd_pin 39
 #define emergency_pin 35
 
 #define mRightFWD 30
@@ -45,14 +53,18 @@ struct CmdVel {
 #define linak_fwd_pin 36
 #define linak_bwd_pin 39
 #define linak_feedback A13
-#define PIN_END_IN 44
-#define PIN_END_OUT 45
+// LINAK end-of-stroke signals (24 V, divided 10k/2k on the board)
+#define PIN_END_IN 44   // green: fully retracted
+#define PIN_END_OUT 45  // yellow: fully extended
 
-#define limit_right A14
-#define limit_left A15
+// Named by where the ARM is when the switch is hit (seen from above, robot
+// facing forward). Positive rotary command turns the arm left.
+#define limit_left A15   // bottom sensor, arm turned fully LEFT
+#define limit_right A14  // arm turned fully RIGHT
+const int LIMIT_HIT_LEVEL = LOW;  // set HIGH if the switches are normally-closed
 
-#define voltage_reader_top A1
-#define voltage_reader_bot A0
+#define voltage_reader_top A0
+#define voltage_reader_bot A1
 
 #define ENC_A 2
 #define ENC_B 3
@@ -74,6 +86,21 @@ const int32_t DEC_RUN = 60;
 const int32_t ACC_BRAKE = 10;
 const int32_t DEC_BRAKE = 10;
 
+// Smooth speed shaping (wheel drive)
+// RC stick expo: 0 = linear, 1 = fully cubic (finer control near center).
+const float RC_EXPO = 0.5f;
+// Exponential ramp toward the target RPM, evaluated every control tick.
+// TAU = time constant (~63% of the remaining gap per TAU); MAX_* caps the
+// initial kick of the exponential so the start is a linear ramp, not a jump.
+const float RAMP_TAU_ACC_MS = 300.0f;
+const float RAMP_TAU_DEC_MS = 200.0f;
+const float RAMP_MAX_ACC_RPM_S = 6000.0f;
+const float RAMP_MAX_DEC_RPM_S = 9000.0f;
+const float RAMP_SNAP_RPM = 15.0f;  // close enough: jump to target
+// Stick back to neutral = immediate STOP + brake (no ramp down). Partial
+// slow-downs while still commanding motion keep using the ramp.
+const bool INSTANT_BRAKE_ON_NEUTRAL = true;
+
 const int32_t TORQUE_NORMAL = 1500;
 const int32_t TORQUE_ROTATE = 2100;
 const int32_t TORQUE_BRAKE = 1500;
@@ -82,37 +109,86 @@ bool wasNeutral = false;
 bool enable_right = true;
 bool enable_left = true;
 
-float MAX_VX_MPS = 1.0f;
-float MAX_WZ_RPS = 1.0f;
+// Drivetrain geometry (from CAD, 2026-11-02). Used to turn @T m/s and rad/s
+// into motor rpm. Effective diameter = wheel seat 221 mm + track body 10 mm.
+const float WHEEL_DIAMETER_M = 0.231f;
+const float GEAR_RATIO = 100.0f;           // motor turns per drive wheel turn
+const float TRACK_WIDTH_M = 0.60112f;      // crawler center to center (701.12 - 100)
+// Crawlers skid when turning, so the robot turns slower than geometry says.
+// Raise above 1.0 after a spin test (commanded angle / measured angle).
+const float TURN_SLIP_FACTOR = 1.0f;
+const float TRACK_WIDTH_EFF_M = TRACK_WIDTH_M * TURN_SLIP_FACTOR;
 
+// Full speed of the robot at max_speed motor rpm (~0.46 m/s, ~1.53 rad/s).
+float MAX_VX_MPS = (float)max_speed / GEAR_RATIO * PI * WHEEL_DIAMETER_M / 60.0f;
+float MAX_WZ_RPS = 2.0f * MAX_VX_MPS / TRACK_WIDTH_EFF_M;
+
+// Drive convention (ROS REP-103): vx > 0 = forward (arm side), wz > 0 = turn
+// left (counter-clockwise from above). The motor INVERT flags below make the
+// drive output follow it; the RC flags only map the sticks onto it.
+// (Checked 2026-11-16: before, the motor signs were reversed and the RC flags
+// compensated, so the PC's @T drove backward.)
 const bool RC_FORWARD_IS_NEGATIVE = false;
-const bool RC_RIGHT_IS_POSITIVE = true;
+const bool RC_RIGHT_IS_POSITIVE = false;
+// Stick right while reversing turns the robot the other way (like a car).
 const bool INVERT_STEER_WHEN_REVERSE = true;
+// RC only: flips the steer direction when throttle is neutral (rotate on
+// point). Not needed since the motor signs follow the drive convention.
+const bool INVERT_STEER_IN_PLACE = false;
 
-const bool INVERT_LEFT_MOTOR = true;
-const bool INVERT_RIGHT_MOTOR = false;
+// Prints "[LIMIT] ..." when a rotary limit switch changes, and every
+// second. Set to false when wiring is checked.
+const bool DEBUG_LIMITS = false;
+// Prints "[LINAK] ..." every 500 ms: raw ADC of the feedback pin plus all
+// analog pins A0..A15, to find which pin really follows the actuator.
+const bool DEBUG_LINAK = false;
+// Prints "[GA500] ..." after every polisher inverter poll (10 per second):
+// bytes received, raw hex, and the decoded values or why the reply was rejected.
+const bool DEBUG_GA500 = false;
 
-const bool SERIAL_VX_INVERT = true;
-const bool SERIAL_WZ_INVERT = true;
-
+const bool INVERT_LEFT_MOTOR = false;  // left driver: + rpm = crawler forward
+const bool INVERT_RIGHT_MOTOR = true;  // right driver: - rpm = crawler forward (mirrored)
 
 // Mode selection
+// CH8 (index 7) high = MANUAL (RC), low = AUTO (PC). Only the RC switch can
+// hand control to the PC.
 static constexpr int MODE_CH_INDEX = 7;
 static constexpr int SBUS_MID_PULSE = 992;
 
+enum RobotMode : uint8_t { MODE_MANUAL, MODE_AUTO, MODE_SAFE };
 
-// Serial state
-unsigned long lastSerialRxMs = 0;
-bool serialRxSeen = false;
-const unsigned long SERIAL_LINK_TIMEOUT_MS = 300;
+// RC link: no SBUS frame for this long, or receiver failsafe = RC lost.
+const unsigned long RC_TIMEOUT_MS = 200;
+// RC lost while in AUTO: false = keep AUTO as long as PC commands stay fresh,
+// true = drop to SAFE (stop everything).
+const bool STOP_AUTO_ON_RC_LOSS = false;
+unsigned long lastSbusFrameMs = 0;
 
-CmdVel lastSerialCmd = { 0.0f, 0.0f, false };
-unsigned long lastSerialCmdMs = 0;
-const unsigned long SERIAL_TWIST_TIMEOUT_MS = 300;
 
-AuxCmd lastAuxCmd = { 0.0f, 0.0f, -100.0f, -100.0f, false };
-unsigned long lastAuxCmdMs = 0;
-const unsigned long AUX_VALUES_TIMEOUT_MS = 300;
+// PC link (protocol: see PROTOCOL.md)
+#define PROTOCOL_VERSION 2
+// Every PC command must end with *CS (XOR checksum). The USB serial line to the
+// PC damages about 3-4 % of incoming lines while @status is streaming (test
+// 2026-11-16), so unchecked lines could run with wrong values.
+const bool PC_REQUIRE_CHECKSUM = true;
+const unsigned long PC_CMD_TIMEOUT_MS = 300;
+
+PcCmd g_pcCmd = { 0.0f, 0.0f, 0, 0, false, false };
+unsigned long g_pcCmdMs = 0;
+// Link quality, reported as pcRx / pcErr: valid commands and rejected lines (wrap at 65535)
+uint16_t g_pcRxCount = 0;
+// @status period set by @S (0 = off); default every control tick (25 Hz)
+unsigned long g_statusPeriodMs = 40;
+uint16_t g_pcErrCount = 0;
+
+// Last applied outputs, reported in the @status line
+RobotMode g_mode = MODE_SAFE;
+int32_t g_tgtLeftRpm = 0, g_tgtRightRpm = 0;
+int32_t g_cmdLeftRpm = 0, g_cmdRightRpm = 0;
+int g_rotaryPct = 0;
+int g_linearDir = 0;
+bool g_polisherOn = false;
+bool g_estopActive = true;
 
 
 // Encoder state — declared here so EEPROM functions below can reference it
@@ -202,10 +278,13 @@ static inline float clampAbs(float v, float maxAbs) {
   return v;
 }
 
+// The ADC loops are the slowest part of loop(), so they also keep the PC
+// status line flowing (the UART TX buffer holds only 64 bytes).
 uint16_t readAvg(uint8_t pin) {
   uint32_t s = 0;
   for (uint8_t i = 0; i < N_SAMPLES; i++) {
     s += analogRead(pin);
+    serial_tx_pump();
     delayMicroseconds(400);
   }
   return (uint16_t)(s / N_SAMPLES);
@@ -215,6 +294,7 @@ uint16_t readAvgN(uint8_t pin, uint8_t n) {
   uint32_t s = 0;
   for (uint8_t i = 0; i < n; i++) {
     s += analogRead(pin);
+    serial_tx_pump();
     delayMicroseconds(100);
   }
   return (uint16_t)(s / n);
@@ -276,6 +356,7 @@ float readBatteryBottom() {
 
 
 // Encoder
+
 const int PPR = 1000;
 const int CPR = PPR * 4;
 
@@ -369,16 +450,8 @@ void readAllChannels(float out[16]) {
 
 
 // Modbus RS-485
-// Shared bus: wheel-motor BLV drives (SLAVE_1/SLAVE_2) + GA500 polisher
-// inverter (GA500_SLAVE) all on one RS-485 line at 115200 bps — this is the
-// GA500's max supported MEMOBUS/Modbus speed (H5-02=8), so the BLV drives
-// must also be reconfigured to 115200 bps to match (all nodes on one RS-485
-// bus must share the same baud/framing). Framing is 8E1 for all three.
-// Caveat: transactions on a shared bus are sequential/blocking — if the
-// GA500 ever fails to respond, poll_polisher_current() can stall this bus
-// for up to its ~50 ms timeout, delaying the next wheel-motor command.
-#define MB_SERIAL Serial3
-#define MB_BAUD 115200
+#define MB_SERIAL Serial2
+#define MB_BAUD 230400
 #define SLAVE_1 0x01
 #define SLAVE_2 0x02
 
@@ -461,8 +534,15 @@ void stop_pulse(uint8_t slaveId) {
   write_cmd2_lower(slaveId, keep);
 }
 
+// Direct data operation trigger (0066h, HP-5142E p.79):
+//  1  = normal start, acc/dec in the driver's parameter unit (default ms)
+//  16 = unit specified start, velocity r/min, acc/dec as rate (r/min)/s
+const int32_t DD_TRIGGER_NORMAL = 1;
+const int32_t DD_TRIGGER_RPM_RATE = 16;
+
 void direct_velocity(uint8_t slaveId, int32_t rpm, int32_t acc, int32_t dec,
-                     int32_t torqueLimit = TORQUE_NORMAL) {
+                     int32_t torqueLimit = TORQUE_NORMAL,
+                     int32_t trigger = DD_TRIGGER_NORMAL) {
   uint8_t f[35];
   int i = 0;
   f[i++] = slaveId;
@@ -479,7 +559,7 @@ void direct_velocity(uint8_t slaveId, int32_t rpm, int32_t acc, int32_t dec,
   put_i32_be(d + 12, acc);
   put_i32_be(d + 16, dec);
   put_i32_be(d + 20, torqueLimit);
-  put_i32_be(d + 24, 1);
+  put_i32_be(d + 24, trigger);
   modbus_send(f, sizeof(f));
 }
 
@@ -514,116 +594,6 @@ void hold_zero_blv() {
 }
 
 
-// GA500 inverter (polisher) — shares the same RS-485 bus/UART (MB_SERIAL,
-// DE_RE_PIN) as the wheel-motor BLV drives above, now that everything runs
-// at 115200 bps. On the GA500: set H5-01 = GA500_SLAVE (must not collide
-// with SLAVE_1/SLAVE_2 above), H5-02 = 8 (115.2k), H5-03 = 1 (even parity),
-// and DIP switch S2 = ON (it is the last device on this bus segment).
-// Verified externally 2026-07-27 via a Mac + Humandata USB-003 RS-485
-// adapter: FC03 read of 0x0026 returned raw=10 (1.0 A) while the polisher
-// was running, matching the GA500 keypad display (0.99 A) — the address,
-// scaling, and drive-side H5 settings are all confirmed correct.
-#define GA500_SLAVE 0x03   // must match GA500 parameter H5-01
-
-// U1-03 [Output Current], MEMOBUS/Modbus register 0026h — fixed 0.1 A per
-// count regardless of drive frame size (GA500 Technical Reference, Table 6.16).
-#define GA500_REG_OUTPUT_CURRENT 0x0026
-
-static float g_polisherCurrentA  = 0.0f;
-static bool  g_polisherCurrentOk = false;
-
-// Diagnostics from the most recent modbus_read_holding() call — lets the
-// caller tell "GA500 never answered" (rxLen=0) apart from "answered but the
-// frame was short/wrong/corrupted" (0 < rxLen < expected, or rxLen matches
-// but validation still failed) without needing a logic analyzer.
-static uint8_t g_lastRxLen = 0;
-static uint8_t g_lastRxBuf[8];
-
-// Reads `qty` (1-16) holding registers starting at regAddr via function code
-// 03h. outData[0..qty-1] receive the big-endian register values. Returns
-// false on timeout, a short/garbled frame, CRC mismatch, or an exception
-// response (func byte echoed as 0x83 instead of 0x03).
-bool modbus_read_holding(uint8_t slaveId, uint16_t regAddr, uint8_t qty, uint16_t *outData) {
-  uint8_t req[8] = {
-    slaveId, 0x03,
-    (uint8_t)(regAddr >> 8), (uint8_t)(regAddr & 0xFF),
-    0, qty
-  };
-  uint16_t crc = crc16_modbus(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = (crc >> 8) & 0xFF;
-
-  while (MB_SERIAL.available()) MB_SERIAL.read();
-  rs485_tx();
-  MB_SERIAL.write(req, sizeof(req));
-  MB_SERIAL.flush();
-  rs485_rx();
-
-  const uint8_t expectLen = 5 + qty * 2;  // slave+func+bytecount+data+CRC(2)
-  uint8_t resp[3 + 16 * 2 + 2];
-  uint8_t got = 0;
-  unsigned long start = millis();
-  while (got < expectLen && (millis() - start) < 50) {
-    if (MB_SERIAL.available()) resp[got++] = MB_SERIAL.read();
-  }
-
-  g_lastRxLen = got;
-  memcpy(g_lastRxBuf, resp, got > sizeof(g_lastRxBuf) ? sizeof(g_lastRxBuf) : got);
-
-  if (got < expectLen) return false;                        // timeout / short frame
-  if (resp[0] != slaveId) return false;
-  if (resp[1] != 0x03 || resp[2] != qty * 2) return false;   // wrong func / exception / bad byte count
-
-  uint16_t rxCrc = crc16_modbus(resp, expectLen - 2);
-  if (resp[expectLen - 2] != (rxCrc & 0xFF) || resp[expectLen - 1] != ((rxCrc >> 8) & 0xFF))
-    return false;
-
-  for (uint8_t i = 0; i < qty; i++)
-    outData[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[3 + i * 2 + 1];
-  return true;
-}
-
-// Polls the polisher inverter's output current. Call periodically (e.g. 5 Hz);
-// updates g_polisherCurrentA / g_polisherCurrentOk. Blocks up to ~50 ms
-// (the read timeout above) on the caller.
-void poll_polisher_current() {
-  uint16_t reg;
-  g_polisherCurrentOk = modbus_read_holding(GA500_SLAVE, GA500_REG_OUTPUT_CURRENT, 1, &reg);
-  if (g_polisherCurrentOk) g_polisherCurrentA = (float)reg / 10.0f;
-}
-
-// Higher-resolution current. Register 0042h is the MEMOBUS address for
-// U1-03 [Output Current] using the drive's internal monitor-number scheme
-// (the same address stored by default in H5-27 for the Function 5A
-// read-back mechanism), as opposed to 0026h above which is the fixed-scale
-// (0.1 A/count) address from the Communications Data Table. Per the GA500
-// manual, 0042h returns a RAW ratio: 8192 counts = 100% of drive rated
-// current.
-//
-// Drive nameplate catalog code GA50AB010ABA decodes to model B010,
-// single-phase 200V class (Table 1.2, GA500 Technical Reference). Rated
-// output current is 9.6 A at the default Normal Duty setting (C6-01=1),
-// or 8.0 A if C6-01 has been changed to Heavy Duty (0) — swap the constant
-// below if that parameter is set differently on this drive.
-// Cross-checked 2026-07-27: raw=847 -> 847/8192*9.6 = 0.99 A, matching the
-// 0026h/keypad reading of 1.00 A at the same instant.
-#define GA500_REG_OUTPUT_CURRENT_RAW 0x0042
-static const float GA500_RATED_CURRENT_A = 9.6f;  // B010, Normal Duty (C6-01=1, default)
-
-static uint16_t g_polisherRaw42       = 0;
-static bool     g_polisherRaw42Ok     = false;
-static float    g_polisherCurrentHiResA = 0.0f;
-
-void poll_polisher_current_raw() {
-  uint16_t reg;
-  g_polisherRaw42Ok = modbus_read_holding(GA500_SLAVE, GA500_REG_OUTPUT_CURRENT_RAW, 1, &reg);
-  if (g_polisherRaw42Ok) {
-    g_polisherRaw42 = reg;
-    g_polisherCurrentHiResA = (reg / 8192.0f) * GA500_RATED_CURRENT_A;
-  }
-}
-
-
 // Limit switch & rotary motor
 void stop_rotary() {
   digitalWrite(mRightFWD, LOW);
@@ -634,8 +604,13 @@ void stop_rotary() {
 
 int max_speed_rotary = 100;
 
-void move_right(int speed) {
-  if (digitalRead(limit_right) == LOW) {
+static inline bool limitHit(uint8_t pin) {
+  return digitalRead(pin) == LIMIT_HIT_LEVEL;
+}
+
+// Positive rotary command: arm turns left until the left limit.
+void rotary_turn_left(int speed) {
+  if (!limitHit(limit_left)) {
     digitalWrite(mbFreeR, HIGH);
     digitalWrite(mRightFWD, LOW);
     digitalWrite(mRightREV, HIGH);
@@ -645,8 +620,8 @@ void move_right(int speed) {
   }
 }
 
-void move_left(int speed) {
-  if (digitalRead(limit_left) == LOW) {
+void rotary_turn_right(int speed) {
+  if (!limitHit(limit_right)) {
     digitalWrite(mbFreeR, HIGH);
     digitalWrite(mRightFWD, HIGH);
     digitalWrite(mRightREV, LOW);
@@ -658,21 +633,185 @@ void move_left(int speed) {
 
 void rotary_from_percent(float p) {
   int speed_rotary = abs((int)(p / 100.0f * max_speed_rotary));
-  if (p > 30) move_right(speed_rotary);
-  else if (p < -30) move_left(speed_rotary);
+  g_rotaryPct = (fabs(p) > 30) ? (int)p : 0;
+  if (p > 30) rotary_turn_left(speed_rotary);
+  else if (p < -30) rotary_turn_right(speed_rotary);
   else stop_rotary();
 }
 
 void linear_from_percent(float p) {
+  g_linearDir = (p > 30) ? 1 : (p < -30) ? -1 : 0;
   if (p < -30) {
-    digitalWrite(linact_fwd_pin, HIGH);
-    digitalWrite(linact_bwd_pin, LOW);
+    digitalWrite(linak_fwd_pin, HIGH);
+    digitalWrite(linak_bwd_pin, LOW);
   } else if (p > 30) {
-    digitalWrite(linact_bwd_pin, HIGH);
-    digitalWrite(linact_fwd_pin, LOW);
+    digitalWrite(linak_bwd_pin, HIGH);
+    digitalWrite(linak_fwd_pin, LOW);
   } else {
-    digitalWrite(linact_fwd_pin, LOW);
-    digitalWrite(linact_bwd_pin, LOW);
+    digitalWrite(linak_fwd_pin, LOW);
+    digitalWrite(linak_bwd_pin, LOW);
+  }
+}
+
+
+// PC serial output without blocking: the status line is copied to a buffer
+// and loop() hands the UART only as many bytes as fit in its TX buffer, so a
+// long line never stalls SBUS reading or motor control. Anything else printed
+// to Serial must call serial_tx_finish() first so lines never interleave.
+static char g_txBuf[512];
+static uint16_t g_txLen = 0, g_txPos = 0;
+
+void serial_tx_pump() {
+  while (g_txPos < g_txLen) {
+    int room = Serial.availableForWrite();
+    if (room <= 0) return;
+    uint16_t n = min((uint16_t)room, (uint16_t)(g_txLen - g_txPos));
+    Serial.write((const uint8_t *)g_txBuf + g_txPos, n);
+    g_txPos += n;
+  }
+}
+
+void serial_tx_finish() {
+  while (g_txPos < g_txLen) serial_tx_pump();
+}
+
+
+// GA500 inverter (polisher) monitor — own RS-485 bus on Serial3
+// (TX 14, RX 15, DE/RE 43). GA500 settings: H5-01 = 3 (slave), H5-02 = 8
+// (115.2k), H5-03 = 1 (even parity). Current scaling was checked against
+// the GA500 keypad (0.99 A).
+// Non-blocking: the request is sent, and the reply is collected on later
+// loop() passes, so a missing GA500 never delays the wheel motors.
+#define GA_SERIAL Serial3
+#define GA_BAUD 115200
+#define GA500_DE_RE_PIN 43
+#define GA500_SLAVE 0x03
+// Reads (GA500 Technical Reference, Table 6.16 and the U monitors).
+// The fast block goes every other slot (5 per second); the slow ones take
+// turns in the slots between, so each is refreshed about every 0.8 s.
+const Ga500Read GA500_FAST = { 0x0020, 8 };  // 0020 status 1, 0021 fault bits, 0022 -, 0023 freq ref,
+                                             // 0024 output freq (0.01 Hz), 0025 voltage (0.1 V),
+                                             // 0026 current (0.1 A), 0027 output power (0.01 kW)
+const Ga500Read GA500_SLOW[] = {
+  { 0x0031, 1 },  // U1-07 DC bus voltage (1 V)
+  { 0x0068, 1 },  // U4-08 heatsink temperature (1 °C)
+  { 0x007F, 2 },  // 007F minor fault (alarm) code, 0080 U2-01 current fault code
+  { 0x0098, 2 },  // U4-01 cumulative operation time: 0098 = hours / 10, 0099 = last digit
+};
+const uint8_t GA500_MAX_COUNT = 8;
+const unsigned long GA500_SLOT_MS = 100;
+const unsigned long GA500_REPLY_TIMEOUT_MS = 50;
+const uint8_t GA500_MAX_MISSES = 4;  // polOk = 0 after this many lost replies in a row
+
+float g_polisherHz = 0.0f;
+float g_polisherV = 0.0f;
+float g_polisherA = 0.0f;
+float g_polisherKW = 0.0f;
+uint16_t g_polisherStatus = 0;     // 0020h: bit0 run, bit2 ready, bit3 fault
+uint16_t g_polisherFaultBits = 0;  // 0021h
+uint16_t g_polisherDcV = 0;
+int16_t g_polisherTempC = 0;
+uint16_t g_polisherAlarmCode = 0;  // 0 = none
+uint16_t g_polisherFaultCode = 0;  // 0 = none
+uint32_t g_polisherHours = 0;
+bool g_polisherOk = false;
+
+void ga500_begin() {
+  pinMode(GA500_DE_RE_PIN, OUTPUT);
+  digitalWrite(GA500_DE_RE_PIN, LOW);
+  GA_SERIAL.begin(GA_BAUD, SERIAL_8E1);
+}
+
+static void ga500_store(const Ga500Read &r, const uint8_t *data) {
+  uint16_t w[GA500_MAX_COUNT];
+  for (uint8_t i = 0; i < r.count; i++) w[i] = ((uint16_t)data[2 * i] << 8) | data[2 * i + 1];
+  switch (r.reg) {
+    case 0x0020:
+      g_polisherStatus = w[0];
+      g_polisherFaultBits = w[1];
+      g_polisherHz = w[4] / 100.0f;
+      g_polisherV = w[5] / 10.0f;
+      g_polisherA = w[6] / 10.0f;
+      g_polisherKW = w[7] / 100.0f;
+      break;
+    case 0x0031: g_polisherDcV = w[0]; break;
+    case 0x0068: g_polisherTempC = (int16_t)w[0]; break;
+    case 0x007F: g_polisherAlarmCode = w[0]; g_polisherFaultCode = w[1]; break;
+    case 0x0098: g_polisherHours = (uint32_t)w[0] * 10 + w[1]; break;
+  }
+}
+
+void ga500_poll() {
+  static bool waiting = false;
+  static unsigned long sentMs = 0;
+  static uint8_t slot = 0, slowIdx = 0;
+  static Ga500Read cur = GA500_FAST;
+  static uint8_t rx[5 + 2 * GA500_MAX_COUNT];
+  static uint8_t rxLen = 0;
+  static uint8_t misses = GA500_MAX_MISSES;
+  unsigned long now = millis();
+
+  if (!waiting) {
+    if (now - sentMs < GA500_SLOT_MS) return;
+    if (slot++ % 2 == 0) cur = GA500_FAST;
+    else cur = GA500_SLOW[slowIdx++ % (sizeof(GA500_SLOW) / sizeof(GA500_SLOW[0]))];
+    uint8_t req[8] = { GA500_SLAVE, 0x03, (uint8_t)(cur.reg >> 8), (uint8_t)(cur.reg & 0xFF), 0x00, cur.count, 0, 0 };
+    uint16_t crc = crc16_modbus(req, 6);
+    req[6] = crc & 0xFF;
+    req[7] = crc >> 8;
+    while (GA_SERIAL.available()) GA_SERIAL.read();
+    digitalWrite(GA500_DE_RE_PIN, HIGH);
+    delayMicroseconds(100);
+    GA_SERIAL.write(req, sizeof(req));
+    GA_SERIAL.flush();
+    delayMicroseconds(100);
+    digitalWrite(GA500_DE_RE_PIN, LOW);
+    sentMs = now;
+    rxLen = 0;
+    waiting = true;
+    return;
+  }
+
+  const uint8_t want = 5 + 2 * cur.count;
+  while (GA_SERIAL.available() && rxLen < want) rx[rxLen++] = GA_SERIAL.read();
+  if (rxLen < want && now - sentMs < GA500_REPLY_TIMEOUT_MS) return;  // still waiting
+  waiting = false;
+
+  uint16_t crc = crc16_modbus(rx, want - 2);
+  bool good = rxLen == want && rx[0] == GA500_SLAVE && rx[1] == 0x03 && rx[2] == 2 * cur.count &&
+              rx[want - 2] == (crc & 0xFF) && rx[want - 1] == (crc >> 8);
+  if (DEBUG_GA500) {
+    serial_tx_finish();
+    Serial.print("[GA500] reg=");
+    Serial.print(cur.reg, HEX);
+    Serial.print(" rx=");
+    Serial.print(rxLen);
+    Serial.print('/');
+    Serial.print(want);
+    Serial.print(" :");
+    for (uint8_t i = 0; i < rxLen; i++) {
+      Serial.print(' ');
+      if (rx[i] < 0x10) Serial.print('0');
+      Serial.print(rx[i], HEX);
+    }
+    if (good) Serial.print(" OK");
+    else if (rxLen == 0) Serial.print(" NO REPLY (wiring, DE/RE, baud/parity or H5-01 slave address)");
+    else if (rxLen >= 2 && rx[1] == 0x83) Serial.print(" EXCEPTION (GA500 rejected the register read)");
+    else if (rxLen < want) Serial.print(" SHORT REPLY");
+    else Serial.print(" BAD CRC/ADDRESS");
+    Serial.println();
+  }
+  if (good) {
+    ga500_store(cur, rx + 3);
+    misses = 0;
+  } else if (misses < GA500_MAX_MISSES) {
+    misses++;
+  }
+  g_polisherOk = misses < GA500_MAX_MISSES;
+  if (!g_polisherOk) {
+    g_polisherHz = g_polisherV = g_polisherA = g_polisherKW = 0.0f;
+    g_polisherStatus = g_polisherFaultBits = g_polisherDcV = 0;
+    g_polisherTempC = 0;
   }
 }
 
@@ -681,11 +820,13 @@ void linear_from_percent(float p) {
 void polish_start() {
   digitalWrite(polisher_S1, HIGH);
   digitalWrite(polisher_S2, HIGH);
+  g_polisherOn = true;
 }
 
 void polish_stop() {
   digitalWrite(polisher_S1, LOW);
   digitalWrite(polisher_S2, LOW);
+  g_polisherOn = false;
   delay(2);
 }
 
@@ -699,10 +840,16 @@ void emergency_from_percent(float p) {
   if (p > 60.0f) emergencyState = true;
   else if (p < 40.0f) emergencyState = false;
   digitalWrite(emergency_pin, emergencyState ? LOW : HIGH);
+  g_estopActive = emergencyState;
+}
+
+void emergency_set(bool active) {
+  digitalWrite(emergency_pin, active ? LOW : HIGH);
+  g_estopActive = active;
 }
 
 void emergency_force_active() {
-  digitalWrite(emergency_pin, LOW);
+  emergency_set(true);
 }
 
 
@@ -717,6 +864,25 @@ int32_t rpmFromPercent(float p) {
   return (int32_t)(sign * scaled / 100.0f * (float)max_speed);
 }
 
+// Stick expo, pct in -100..100: (1-e)*x + e*x^3.
+static inline float expoCurve(float pct, float expo) {
+  float x = pct / 100.0f;
+  return 100.0f * ((1.0f - expo) * x + expo * x * x * x);
+}
+
+// One control tick of the RPM ramp: exponential approach toward target,
+// with the per-tick change capped by the max accel/decel rate.
+static float rampToward(float cur, float target, float dtMs) {
+  bool speedingUp = (fabs(target) > fabs(cur)) && (target * cur >= 0.0f);
+  float tau = speedingUp ? RAMP_TAU_ACC_MS : RAMP_TAU_DEC_MS;
+  float maxRate = speedingUp ? RAMP_MAX_ACC_RPM_S : RAMP_MAX_DEC_RPM_S;
+  float step = (target - cur) * (1.0f - expf(-dtMs / tau));
+  float maxStep = maxRate * dtMs / 1000.0f;
+  cur += clampf(step, -maxStep, maxStep);
+  if (fabs(target - cur) < RAMP_SNAP_RPM) cur = target;
+  return cur;
+}
+
 CmdVel rc_to_cmdvel() {
   float th_cmd = percent[1];
   float st_cmd = percent[3];
@@ -724,10 +890,14 @@ CmdVel rc_to_cmdvel() {
   if (!RC_RIGHT_IS_POSITIVE) st_cmd = -st_cmd;
   th_cmd = applyDeadband(th_cmd, TH_DB);
   st_cmd = applyDeadband(st_cmd, ST_DB);
+  th_cmd = expoCurve(th_cmd, RC_EXPO);
+  st_cmd = expoCurve(st_cmd, RC_EXPO);
+  if (INVERT_STEER_IN_PLACE && th_cmd == 0.0f) st_cmd = -st_cmd;
   CmdVel cmd;
   cmd.vx = (th_cmd / 100.0f) * MAX_VX_MPS;
   cmd.wz = (st_cmd / 100.0f) * MAX_WZ_RPS;
   cmd.valid = true;
+  cmd.exact = false;
   if (INVERT_STEER_WHEN_REVERSE && cmd.vx < 0.0f) cmd.wz = -cmd.wz;
   return cmd;
 }
@@ -746,7 +916,53 @@ void drive_from_cmdvel(const CmdVel &cmdIn) {
   st_cmd = clampf(st_cmd, -100.0f, 100.0f);
 
   bool neutralNow = (fabs(th_cmd) < 0.5f && fabs(st_cmd) < 0.5f);
-  if (neutralNow) {
+  bool isRotating = (fabs(th_cmd) < 0.5f && fabs(st_cmd) > 0.5f);
+  int32_t torque = isRotating ? TORQUE_ROTATE : TORQUE_NORMAL;
+
+  // With MAX_WZ_RPS = 2*MAX_VX_MPS/W, this is exact differential-drive
+  // kinematics: wheel % = (vx -/+ wz*W/2) / MAX_VX_MPS.
+  float left = (th_cmd - st_cmd) * left_motor_trim;
+  float right = (th_cmd + st_cmd) * right_motor_trim;
+
+  int32_t targetLeft, targetRight;
+  if (cmd.exact) {
+    // PC: scale both wheels down together so the curve radius is kept.
+    float peak = max(fabs(left), fabs(right));
+    if (peak > 100.0f) {
+      left *= 100.0f / peak;
+      right *= 100.0f / peak;
+    }
+    targetLeft = (int32_t)(left / 100.0f * (float)max_speed);
+    targetRight = (int32_t)(right / 100.0f * (float)max_speed);
+  } else {
+    targetLeft = rpmFromPercent(clampf(left, -100.0f, 100.0f));
+    targetRight = rpmFromPercent(clampf(right, -100.0f, 100.0f));
+  }
+  if (INVERT_LEFT_MOTOR) targetLeft = -targetLeft;
+  if (INVERT_RIGHT_MOTOR) targetRight = -targetRight;
+
+  // Ramp the actual commanded RPM toward the target (stick release ramps
+  // down too, instead of an instant stop).
+  static float curLeft = 0.0f;
+  static float curRight = 0.0f;
+  static unsigned long lastRampMs = 0;
+  unsigned long now = millis();
+  float dtMs = clampf((float)(now - lastRampMs), 1.0f, 100.0f);
+  lastRampMs = now;
+  if (neutralNow && INSTANT_BRAKE_ON_NEUTRAL) {
+    curLeft = 0.0f;
+    curRight = 0.0f;
+  } else {
+    curLeft = rampToward(curLeft, (float)targetLeft, dtMs);
+    curRight = rampToward(curRight, (float)targetRight, dtMs);
+  }
+  g_tgtLeftRpm = targetLeft;
+  g_tgtRightRpm = targetRight;
+  g_cmdLeftRpm = (int32_t)curLeft;
+  g_cmdRightRpm = (int32_t)curRight;
+
+  // Fully stopped: brake/hold once, then stay quiet until moving again.
+  if (neutralNow && curLeft == 0.0f && curRight == 0.0f) {
     if (!wasNeutral) {
       brake_blv_both_now();
       wasNeutral = true;
@@ -755,202 +971,218 @@ void drive_from_cmdvel(const CmdVel &cmdIn) {
   }
   wasNeutral = false;
 
-  bool isRotating = (fabs(th_cmd) < 0.5f && fabs(st_cmd) > 0.5f);
-  int32_t torque = isRotating ? TORQUE_ROTATE : TORQUE_NORMAL;
-
-  float left = clampf((th_cmd - st_cmd) * left_motor_trim, -100.0f, 100.0f);
-  float right = clampf((th_cmd + st_cmd) * right_motor_trim, -100.0f, 100.0f);
-
-  int32_t leftRpm = rpmFromPercent(left);
-  int32_t rightRpm = rpmFromPercent(right);
-  if (INVERT_LEFT_MOTOR) leftRpm = -leftRpm;
-  if (INVERT_RIGHT_MOTOR) rightRpm = -rightRpm;
+  int32_t leftRpm = (int32_t)curLeft;
+  int32_t rightRpm = (int32_t)curRight;
 
   static int32_t lastLeftRpm = 0;
   static int32_t lastRightRpm = 0;
   static unsigned long lastSentMs = 0;
-
-  const int32_t RPM_CHANGE_THRESHOLD = 30;
   const unsigned long REFRESH_MS = 200;
 
-  bool changed = (abs(leftRpm - lastLeftRpm) >= RPM_CHANGE_THRESHOLD || abs(rightRpm - lastRightRpm) >= RPM_CHANGE_THRESHOLD);
-  bool timeout = (millis() - lastSentMs >= REFRESH_MS);
+  bool changed = (leftRpm != lastLeftRpm || rightRpm != lastRightRpm);
+  bool timeout = (now - lastSentMs >= REFRESH_MS);
   if (!changed && !timeout) return;
 
   lastLeftRpm = leftRpm;
   lastRightRpm = rightRpm;
-  lastSentMs = millis();
+  lastSentMs = now;
 
-  direct_velocity(SLAVE_1, leftRpm, ACC_NORM, DEC_RUN, torque);
+  // Driver ramps between ticks at the same max rate (r/min/s), so each
+  // software step is interpolated instead of applied as a jump.
+  direct_velocity(SLAVE_1, leftRpm, (int32_t)RAMP_MAX_ACC_RPM_S, (int32_t)RAMP_MAX_DEC_RPM_S,
+                  torque, DD_TRIGGER_RPM_RATE);
   delay(5);
-  direct_velocity(SLAVE_2, rightRpm, ACC_NORM, DEC_RUN, torque);
+  direct_velocity(SLAVE_2, rightRpm, (int32_t)RAMP_MAX_ACC_RPM_S, (int32_t)RAMP_MAX_DEC_RPM_S,
+                  torque, DD_TRIGGER_RPM_RATE);
 }
 
 
-// Serial commands
-// Format: @T vx wz | @R pct | @L pct | @P pct | @E pct | @Z (reset encoder)
-bool read_commands_from_serial(CmdVel &tw, bool &gotTw,
-                               AuxCmd &aux, bool &gotAux) {
+// PC link protocol (full spec: PROTOCOL.md)
+// PC -> robot, one command per line, typeable in the Serial Monitor:
+//   @T vx wz | @R pct | @L dir | @P on | @E on | @Z
+// Values may be separated by spaces or commas. An optional "*CS" suffix
+// (XOR of the bytes between '@' and '*', 2 hex digits) is checked if present.
+// Robot -> PC: one @status line with name=value fields every control tick,
+// plus @boot, @ok and @error.
+
+static uint8_t xorChecksum(const char *s, size_t len) {
+  uint8_t cs = 0;
+  for (size_t i = 0; i < len; i++) cs ^= (uint8_t)s[i];
+  return cs;
+}
+
+static void send_error(const char *what, const char *line) {
+  char buf[128];
+  g_pcErrCount++;
+  serial_tx_finish();
+  int len = snprintf(buf, sizeof(buf), "@error,%s,%s\n", what, line);
+  if (len > 0 && len < (int)sizeof(buf)) Serial.write(buf, len);
+}
+
+static bool parseFloat(char *tok, float &out) {
+  if (!tok) return false;
+  char *end = nullptr;
+  out = (float)strtod(tok, &end);
+  return end != tok && *end == '\0';
+}
+
+// Handles one complete line (without '\n').
+void handle_pc_line(char *line) {
+  if (line[0] != '@') return;
+
+  char *star = strchr(line, '*');
+  if (star) {
+    uint8_t want = (uint8_t)strtoul(star + 1, nullptr, 16);
+    if (strlen(star) != 3 || xorChecksum(line + 1, star - line - 1) != want) {
+      send_error("checksum", line);
+      return;
+    }
+    *star = '\0';
+  } else if (PC_REQUIRE_CHECKSUM) {
+    send_error("checksum required", line);
+    return;
+  }
+
+  char echo[48];
+  strncpy(echo, line, sizeof(echo) - 1);
+  echo[sizeof(echo) - 1] = '\0';
+
+  const char *SEP = " ,\t";
+  char *name = strtok(line, SEP);
+  if (!name || strlen(name) != 2) {
+    send_error("unknown command", echo);
+    return;
+  }
+  char cmd = toupper(name[1]);
+
+  if (cmd == 'Z') {
+    serial_tx_finish();
+    resetEncoderEEPROM();
+    Serial.println("@ok,Z");
+    g_pcCmdMs = millis();
+    g_pcRxCount++;
+    return;
+  }
+
+  float a, b;
+  if (!parseFloat(strtok(nullptr, SEP), a)) {
+    send_error("missing value", echo);
+    return;
+  }
+
+  switch (cmd) {
+    case 'T':
+      if (!parseFloat(strtok(nullptr, SEP), b)) {
+        send_error("missing value", echo);
+        return;
+      }
+      g_pcCmd.vx = clampAbs(a, MAX_VX_MPS);
+      g_pcCmd.wz = clampAbs(b, MAX_WZ_RPS);
+      break;
+    case 'R': g_pcCmd.rotary = constrain((int)a, -100, 100); break;
+    case 'L': g_pcCmd.linear = (a > 0.5f) ? 1 : (a < -0.5f) ? -1 : 0; break;
+    case 'P': g_pcCmd.polisher = (a > 0.5f); break;
+    case 'E': g_pcCmd.estop = (a > 0.5f); break;
+    case 'S':  // status rate in Hz, 0 = off, 1..25
+      g_statusPeriodMs = (a < 0.5f) ? 0 : (unsigned long)(1000.0f / clampf(a, 1.0f, 25.0f));
+      break;
+    default:
+      send_error("unknown command", echo);
+      return;
+  }
+  g_pcCmdMs = millis();
+  g_pcRxCount++;
+}
+
+// Drains the USB serial RX buffer; called every loop in every mode so the PC
+// link state is always known (commands are only applied in AUTO).
+void read_pc_serial() {
   static char line[96];
   static uint8_t idx = 0;
-
-  gotTw = false;
-  gotAux = false;
+  static bool overflow = false;
 
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
-
     if (c == '\r' || c == '\n') {
-      if (idx == 0) continue;
-      line[idx] = '\0';
+      if (overflow) send_error("line too long", "");
+      else if (idx > 0) {
+        line[idx] = '\0';
+        handle_pc_line(line);
+      }
       idx = 0;
-
-      if (line[0] != '@') continue;
-
-      char cmd = line[1];
-      char *p = line + 2;
-      while (*p == ' ' || *p == '\t') p++;
-
-      // @T vx wz
-      if (cmd == 'T' || cmd == 't') {
-        char *end1 = nullptr;
-        double vx = strtod(p, &end1);
-        if (end1 == p) {
-          Serial.print("BAD ");
-          Serial.println(line);
-          continue;
-        }
-        p = end1;
-        while (*p == ' ' || *p == '\t') p++;
-        char *end2 = nullptr;
-        double wz = strtod(p, &end2);
-        if (end2 == p) {
-          Serial.print("BAD ");
-          Serial.println(line);
-          continue;
-        }
-        tw.vx = (float)vx;
-        tw.wz = (float)wz;
-        tw.valid = true;
-        gotTw = true;
-        Serial.print("ACK T ");
-        Serial.print(tw.vx, 3);
-        Serial.print(" ");
-        Serial.println(tw.wz, 3);
-        continue;
-      }
-
-      // @Z reset encoder
-      if (cmd == 'Z' || cmd == 'z') {
-        resetEncoderEEPROM();
-        Serial.println("ACK Z encoder=0");
-        continue;
-      }
-
-      // Single-value commands: @R @L @P @E
-      char *endv = nullptr;
-      double v = strtod(p, &endv);
-      if (endv == p) {
-        Serial.print("BAD ");
-        Serial.println(line);
-        continue;
-      }
-      float pv = clampf((float)v, -100.0f, 100.0f);
-
-      if (cmd == 'R' || cmd == 'r') {
-        aux.rotary = pv;
-        aux.valid = true;
-        gotAux = true;
-        Serial.print("ACK R ");
-        Serial.println(aux.rotary, 1);
-      } else if (cmd == 'L' || cmd == 'l') {
-        aux.lin = pv;
-        aux.valid = true;
-        gotAux = true;
-        Serial.print("ACK L ");
-        Serial.println(aux.lin, 1);
-      } else if (cmd == 'P' || cmd == 'p') {
-        aux.polisher = pv;
-        aux.valid = true;
-        gotAux = true;
-        Serial.print("ACK P ");
-        Serial.println(aux.polisher, 1);
-      } else if (cmd == 'E' || cmd == 'e') {
-        aux.emergency = pv;
-        aux.valid = true;
-        gotAux = true;
-        Serial.print("ACK E ");
-        Serial.println(aux.emergency, 1);
-      }
+      overflow = false;
+    } else if (idx < sizeof(line) - 1) {
+      line[idx++] = c;
     } else {
-      if (idx < sizeof(line) - 1) line[idx++] = c;
-      else idx = 0;
+      overflow = true;
     }
   }
-
-  return gotTw || gotAux;
 }
 
 
-// Telemetry
-// Build full line into buffer then send in one write — avoids repeated blocking on TX buffer
-void sendMachineData() {
+// Telemetry — one @status line of name=value fields per control tick
+// Build full line into buffer then send in one write
+void sendStatus(bool rcOk, bool pcOk) {
+  static const char *const MODE_NAMES[] = { "MANUAL", "AUTO", "SAFE" };
+
   noInterrupts();
   long encSnap = encoderCount;
   interrupts();
 
-  float batTop = readBatteryTop();
-  float batBot = readBatteryBottom();
-  bool limR = digitalRead(limit_right);
-  bool limL = digitalRead(limit_left);
-
   // AVR snprintf does not support %f — use dtostrf to convert floats first
-  char sPos[10], sBatT[10], sBatB[10], sAngle[10], sRpm[10];
+  // Robot speed from the commanded (ramped) wheel rpm — not measured.
+  float rpmL = INVERT_LEFT_MOTOR ? -g_cmdLeftRpm : g_cmdLeftRpm;
+  float rpmR = INVERT_RIGHT_MOTOR ? -g_cmdRightRpm : g_cmdRightRpm;
+  const float MPS_PER_RPM = PI * WHEEL_DIAMETER_M / (60.0f * GEAR_RATIO);
+  float vL = rpmL * MPS_PER_RPM, vR = rpmR * MPS_PER_RPM;
+
+  char sPos[10], sAngle[10], sRpm[10], sBatT[10], sBatB[10], sVx[10], sWz[10];
+  if (g_txPos < g_txLen) return;  // previous line still going out: skip this tick
+
+  char sPolA[8], sPolHz[8], sPolV[8], sPolKW[10];
+  dtostrf(g_polisherKW, 1, 2, sPolKW);
+  dtostrf(g_polisherA, 1, 1, sPolA);
+  dtostrf(g_polisherHz, 1, 2, sPolHz);
+  dtostrf(g_polisherV, 1, 1, sPolV);
+  dtostrf((vL + vR) / 2.0f, 1, 3, sVx);
+  dtostrf((vR - vL) / TRACK_WIDTH_EFF_M, 1, 3, sWz);
   dtostrf(g_linak.pos_mm, 1, 1, sPos);
-  dtostrf(batTop,         1, 2, sBatT);
-  dtostrf(batBot,         1, 2, sBatB);
-  dtostrf(g_angle,        1, 1, sAngle);
-  dtostrf(g_rpm,          1, 1, sRpm);
+  dtostrf(g_angle, 1, 1, sAngle);
+  dtostrf(g_rpm, 1, 1, sRpm);
+  dtostrf(readBatteryTop(), 1, 2, sBatT);
+  dtostrf(readBatteryBottom(), 1, 2, sBatB);
 
-  char buf[128];
-  int len = snprintf(buf, sizeof(buf),
-    "@machineData,%lu,%u,%s,%s,%s,%d,%d,%s,%s,%ld\n",
-    millis(), g_linak.raw_filt, sPos, sBatT, sBatB,
-    limR ? 1 : 0, limL ? 1 : 0, sAngle, sRpm, encSnap);
-  if (len > 0 && len < (int)sizeof(buf))
-    Serial.write(buf, len);
-}
-
-void sendSbusData() {
-  char buf[128];
-  int len = snprintf(buf, sizeof(buf),
-    "@sbusData,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
-    sbusChannels[0],  sbusChannels[1],  sbusChannels[2],  sbusChannels[3],
-    sbusChannels[4],  sbusChannels[5],  sbusChannels[6],  sbusChannels[7],
-    sbusChannels[8],  sbusChannels[9],  sbusChannels[10], sbusChannels[11],
-    sbusChannels[12], sbusChannels[13], sbusChannels[14], sbusChannels[15]);
-  if (len > 0 && len < (int)sizeof(buf))
-    Serial.write(buf, len);
-}
-
-void sendPolisherData() {
-  char sCur[10];
-  dtostrf(g_polisherCurrentA, 1, 2, sCur);
-  char sHiRes[10];
-  dtostrf(g_polisherCurrentHiResA, 1, 3, sHiRes);
-
-  // Fields: ms, amps(0.1A, 0026h), ok, bytes, raw042, ok042, hiResAmps(0042h, ~0.001A)
-  char buf[96];
-  int len = snprintf(buf, sizeof(buf), "@polisherData,%lu,%s,%d,%u,%u,%d,%s\n",
-    millis(), sCur, g_polisherCurrentOk ? 1 : 0, g_lastRxLen,
-    g_polisherRaw42, g_polisherRaw42Ok ? 1 : 0, sHiRes);
-  if (len > 0 && len < (int)sizeof(buf))
-    Serial.write(buf, len);
+  int len = snprintf(g_txBuf, sizeof(g_txBuf),
+    "@status,mode=%s,rc=%d,pc=%d,estop=%d"
+    ",tgtL=%ld,tgtR=%ld,cmdL=%ld,cmdR=%ld"
+    ",rotary=%d,linear=%d,polisher=%d,linak=%s"
+    ",limR=%d,limL=%d,enc=%ld,deg=%s,rpm=%s,batT=%s,batB=%s"
+    ",vx=%s,wz=%s,polOk=%d,polA=%s,polHz=%s,polV=%s"
+    ",linakRaw=%u,endIn=%d,endOut=%d"
+    ",polRun=%d,polReady=%d,polFault=%d,polFaultCode=%u,polAlarmCode=%u"
+    ",polKW=%s,polDcV=%u,polTemp=%d,polHours=%lu,pcRx=%u,pcErr=%u\n",
+    MODE_NAMES[g_mode], rcOk ? 1 : 0, pcOk ? 1 : 0, g_estopActive ? 1 : 0,
+    (long)g_tgtLeftRpm, (long)g_tgtRightRpm, (long)g_cmdLeftRpm, (long)g_cmdRightRpm,
+    g_rotaryPct, g_linearDir, g_polisherOn ? 1 : 0, sPos,
+    limitHit(limit_right) ? 1 : 0, limitHit(limit_left) ? 1 : 0,
+    encSnap, sAngle, sRpm, sBatT, sBatB, sVx, sWz,
+    g_polisherOk ? 1 : 0, sPolA, sPolHz, sPolV,
+    g_linak.raw_filt, digitalRead(PIN_END_IN), digitalRead(PIN_END_OUT),
+    (g_polisherStatus & 0x01) ? 1 : 0, (g_polisherStatus & 0x04) ? 1 : 0, (g_polisherStatus & 0x08) ? 1 : 0,
+    g_polisherFaultCode, g_polisherAlarmCode,
+    sPolKW, g_polisherDcV, g_polisherTempC, (unsigned long)g_polisherHours, g_pcRxCount, g_pcErrCount);
+  if (len > 0 && len < (int)sizeof(g_txBuf)) {
+    g_txLen = len;
+    g_txPos = 0;
+    serial_tx_pump();
+  }
 }
 
 
 void setup() {
-  Serial.begin(230400);
+  // 250000 is exact on a 16 MHz AVR (230400 runs 3.5 % slow and lost ~5 % of PC
+  // commands with the board's USB-serial chip, test 2026-11-16).
+  Serial.begin(250000);
   delay(300);
 
   MB_SERIAL.begin(MB_BAUD, SERIAL_8E1);
@@ -958,8 +1190,8 @@ void setup() {
 
   pinMode(DE_RE_PIN, OUTPUT);
   digitalWrite(DE_RE_PIN, LOW);
-  pinMode(linact_fwd_pin, OUTPUT);
-  pinMode(linact_bwd_pin, OUTPUT);
+  pinMode(linak_fwd_pin, OUTPUT);
+  pinMode(linak_bwd_pin, OUTPUT);
   pinMode(polisher_S1, OUTPUT);
   pinMode(polisher_S2, OUTPUT);
   pinMode(mRightFWD, OUTPUT);
@@ -969,8 +1201,8 @@ void setup() {
   pinMode(mbFreeR, OUTPUT);
   pinMode(mmRPin, OUTPUT);
   pinMode(emergency_pin, OUTPUT);
-  pinMode(limit_right, INPUT);
-  pinMode(limit_left, INPUT);
+  pinMode(limit_right, INPUT_PULLUP);
+  pinMode(limit_left, INPUT_PULLUP);
 
   // Force pins 20 & 21 LOW to avoid interfering with limit switches
   // (hardware fix preferred — disconnect these pins)
@@ -985,10 +1217,12 @@ void setup() {
   digitalWrite(m0R, HIGH);
   digitalWrite(mbFreeR, HIGH);
   digitalWrite(mmRPin, LOW);
-  digitalWrite(linact_fwd_pin, LOW);
-  digitalWrite(linact_bwd_pin, LOW);
+  digitalWrite(linak_fwd_pin, LOW);
+  digitalWrite(linak_bwd_pin, LOW);
   polish_stop();
   digitalWrite(emergency_pin, HIGH);
+
+  ga500_begin();
 
   pinMode(PIN_END_IN, INPUT);
   pinMode(PIN_END_OUT, INPUT);
@@ -1013,55 +1247,83 @@ void setup() {
 
   brake_blv_both_now();
 
-  Serial.println("[BOOT] Robot ready.");
+  Serial.print("[BOOT] Robot ready. Build ");
+  Serial.print(__DATE__);
+  Serial.print(' ');
+  Serial.println(__TIME__);
+  Serial.print("@boot,GREENCUT,protocol=");
+  Serial.println(PROTOCOL_VERSION);
 }
 
 
+void debug_linak() {
+  static unsigned long lastPrintMs = 0;
+  if (millis() - lastPrintMs < 500) return;
+  lastPrintMs = millis();
+  serial_tx_finish();
+  Serial.print("[LINAK] A13 raw=");
+  Serial.print(analogRead(linak_feedback));
+  Serial.print(" filt=");
+  Serial.print(g_linak.raw_filt);
+  Serial.print(" mm=");
+  Serial.print(g_linak.pos_mm, 1);
+  Serial.print(" | all:");
+  for (uint8_t i = 0; i < 16; i++) {
+    Serial.print(" A");
+    Serial.print(i);
+    Serial.print('=');
+    Serial.print(analogRead(A0 + i));
+  }
+  Serial.println();
+}
+
+void debug_limits() {
+  static int lastR = -1, lastL = -1;
+  static unsigned long lastPrintMs = 0;
+  int r = digitalRead(limit_right);
+  int l = digitalRead(limit_left);
+  bool changed = (r != lastR || l != lastL);
+  if (!changed && millis() - lastPrintMs < 1000) return;
+  lastR = r;
+  lastL = l;
+  lastPrintMs = millis();
+  serial_tx_finish();
+  Serial.print(changed ? "[LIMIT] CHANGE" : "[LIMIT]");
+  Serial.print(" R(A14)=");
+  Serial.print(r == HIGH ? "HIGH" : "LOW");
+  Serial.print(r == LIMIT_HIT_LEVEL ? "/hit" : "/free");
+  Serial.print(" L(A15)=");
+  Serial.print(l == HIGH ? "HIGH" : "LOW");
+  Serial.print(l == LIMIT_HIT_LEVEL ? "/hit" : "/free");
+  Serial.print(" rotary=");
+  Serial.println(g_rotaryPct);
+}
+
 void loop() {
+  serial_tx_pump();
 
   // Read SBUS
   if (sbus_rx.Read()) {
     sbus_data = sbus_rx.data();
-    // for (int i = 0; i < 16; i++) {
-    //   Serial.print(sbus_data.ch[i]);
-    //   if (i == 15) {
-    //     Serial.println("");
-    //   } else {
-    //     Serial.print(",");
-    //   }
-    // }
     for (int i = 0; i < 16; i++) {
       sbusChannels[i] = sbus_data.ch[i];
     }
+    sbusFrameLost = sbus_data.lost_frame;
+    sbusFailsafe = sbus_data.failsafe;
+    lastSbusFrameMs = millis();
     readAllChannels(percent);
   }
+
+  // PC commands are read in every mode (applied only in AUTO)
+  read_pc_serial();
+
+  // if (DEBUG_LIMITS) debug_limits();
+  // if (DEBUG_LINAK) debug_linak();
 
   // Update sensor data
   updateEncoderData();
   updateLinakFast();
-
-  // machineData at 50 Hz
-  static unsigned long lastMachTel = 0;
-  if (millis() - lastMachTel >= 20) {
-    lastMachTel = millis();
-    // sendMachineData();
-  }
-
-  // sbusData at 25 Hz, offset 10 ms from machineData to avoid TX collision
-  static unsigned long lastSbusTel = 0;
-  if (millis() - lastSbusTel >= 40) {
-    lastSbusTel = millis() - 10;
-    // sendSbusData();
-  }
-
-  // Polisher (GA500) output current at 5 Hz, shared bus with wheel motors
-  static unsigned long lastPolisherPoll = 0;
-  if (millis() - lastPolisherPoll >= 200) {
-    lastPolisherPoll = millis();
-    poll_polisher_current();
-    poll_polisher_current_raw();
-    sendPolisherData();
-  }
+  ga500_poll();
 
   // Save encoder to EEPROM every 5 seconds
   static unsigned long lastEepromSave = 0;
@@ -1076,75 +1338,58 @@ void loop() {
   if (millis() - lastTick < PERIOD_MS) return;
   lastTick = millis();
 
-  bool rcMode = (percent[MODE_CH_INDEX] > 0.0f);
+  // Link health
+  bool rcOk = lastSbusFrameMs != 0
+              && (millis() - lastSbusFrameMs) <= RC_TIMEOUT_MS
+              && !sbusFailsafe;
+  bool pcOk = g_pcCmdMs != 0 && (millis() - g_pcCmdMs) <= PC_CMD_TIMEOUT_MS;
+  // Link lost: forget every PC value, so a reconnect never resumes old motion
+  if (!pcOk) g_pcCmd = PcCmd{ 0.0f, 0.0f, 0, 0, false, false };
 
-  // Read serial commands (serial mode only)
-  if (!rcMode) {
-    CmdVel twTmp;
-    AuxCmd auxTmp = lastAuxCmd;
-    bool gotTw = false, gotAux = false;
-
-    bool gotAny = read_commands_from_serial(twTmp, gotTw, auxTmp, gotAux);
-
-    if (gotTw) {
-      lastSerialCmd = twTmp;
-      lastSerialCmdMs = millis();
-    }
-    if (gotAux) {
-      lastAuxCmd = auxTmp;
-      lastAuxCmdMs = millis();
-    }
-    if (gotAny) {
-      serialRxSeen = true;
-      lastSerialRxMs = millis();
-    }
+  // Mode: RC CH8 decides while RC is alive
+  static RobotMode lastRcMode = MODE_SAFE;
+  if (rcOk) {
+    g_mode = (percent[MODE_CH_INDEX] > 0.0f) ? MODE_MANUAL : MODE_AUTO;
+    lastRcMode = g_mode;
+  } else {
+    g_mode = (lastRcMode == MODE_AUTO && !STOP_AUTO_ON_RC_LOSS) ? MODE_AUTO : MODE_SAFE;
   }
 
   // Build command
-  CmdVel cmd = { 0.0f, 0.0f, true };
+  CmdVel cmd = { 0.0f, 0.0f, true, false };
 
-  if (rcMode) {
+  if (g_mode == MODE_MANUAL) {
     cmd = rc_to_cmdvel();
     rotary_from_percent(percent[0]);
     linear_from_percent(percent[2]);
     polisher_from_percent(percent[4]);
     emergency_from_percent(percent[5]);
 
+  } else if (g_mode == MODE_AUTO && pcOk) {
+    // PC frame (ROS REP-103): vx m/s forward, wz rad/s counter-clockwise
+    cmd.vx = g_pcCmd.vx;
+    cmd.wz = g_pcCmd.wz;
+    cmd.exact = true;
+    rotary_from_percent((float)g_pcCmd.rotary);
+    linear_from_percent(g_pcCmd.linear * 100.0f);
+    if (g_pcCmd.polisher) polish_start();
+    else polish_stop();
+    emergency_set(g_pcCmd.estop);
+
   } else {
-    bool serialOk = serialRxSeen && ((millis() - lastSerialRxMs) <= SERIAL_LINK_TIMEOUT_MS);
-
-    if (!serialOk) {
-      // Serial link lost — full safe state
-      cmd.vx = 0.0f;
-      cmd.wz = 0.0f;
-      cmd.valid = true;
-      rotary_from_percent(0.0f);
-      linear_from_percent(0.0f);
-      polish_stop();
-      emergency_force_active();
-
-    } else {
-      bool twFresh = lastSerialCmd.valid && ((millis() - lastSerialCmdMs) <= SERIAL_TWIST_TIMEOUT_MS);
-
-      cmd.vx = twFresh ? lastSerialCmd.vx : 0.0f;
-      cmd.wz = twFresh ? lastSerialCmd.wz : 0.0f;
-      cmd.valid = true;
-
-      if (SERIAL_VX_INVERT) cmd.vx = -cmd.vx;
-      if (SERIAL_WZ_INVERT) cmd.wz = -cmd.wz;
-
-      bool auxFresh = lastAuxCmd.valid && ((millis() - lastAuxCmdMs) <= AUX_VALUES_TIMEOUT_MS);
-
-      rotary_from_percent(auxFresh ? lastAuxCmd.rotary : 0.0f);
-      linear_from_percent(auxFresh ? lastAuxCmd.lin : 0.0f);
-
-      if (auxFresh) polisher_from_percent(lastAuxCmd.polisher);
-      else polish_stop();
-
-      emergency_from_percent(lastAuxCmd.emergency);
-    }
+    // SAFE, or AUTO without fresh PC commands — full safe state
+    rotary_from_percent(0.0f);
+    linear_from_percent(0.0f);
+    polish_stop();
+    emergency_force_active();
   }
 
   // Drive output
   drive_from_cmdvel(cmd);
+
+  static unsigned long lastStatusMs = 0;
+  if (g_statusPeriodMs && millis() - lastStatusMs >= g_statusPeriodMs - 2) {
+    lastStatusMs = millis();
+    sendStatus(rcOk, pcOk);
+  }
 }
