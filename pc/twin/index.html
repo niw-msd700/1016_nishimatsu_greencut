@@ -1,0 +1,1138 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GREENCUT Twin</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<style>
+/* Layout: one desktop screen. Header; left = 3D twin over trends + log; right = two columns of instrument cards */
+:root {
+  --bg: #e7e8e4;          /* concrete floor */
+  --panel: #f6f6f3;
+  --ink: #1c1f22;         /* robot body charcoal */
+  --muted: #646b70;
+  --line: #d2d4cf;
+  --blue: #2546a3;        /* turret blue */
+  --blue-soft: #dbe2f5;
+  --ok: #23824b; --ok-soft: #d6eedf;
+  --warn: #b7791f; --warn-soft: #f5e7cc;
+  --bad: #c62f2f; --bad-soft: #f6d9d6;
+  --stage: #d9dbd6;
+  --f-head: "Barlow Condensed", "Noto Sans JP", "Hiragino Sans", "Arial Narrow", sans-serif;
+  --f-body: "Barlow", "Noto Sans JP", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+  --f-num: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #15181b; --panel: #1d2125; --ink: #e5e8ea; --muted: #8e979d; --line: #2d3237;
+  --blue: #7f9cf0; --blue-soft: #232e4d;
+  --ok: #5fcb8a; --ok-soft: #1c3427; --warn: #e3ab52; --warn-soft: #3a2f1b; --bad: #f07067; --bad-soft: #3f2220;
+  --stage: #1a1e21; color-scheme: dark } }
+
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+html, body { height: 100% }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.4 var(--f-body);
+  display: grid; grid-template-rows: auto minmax(0, 1fr) }
+.num { font-family: var(--f-num); font-variant-numeric: tabular-nums }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 7px 14px;
+  background: var(--panel); border-bottom: 1px solid var(--line) }
+.brand { font: 700 20px var(--f-head); letter-spacing: 0.04em; white-space: nowrap }
+.brand small { font: 500 12px var(--f-head); color: var(--muted); letter-spacing: 0.12em; margin-left: 6px }
+.pill { display: inline-flex; align-items: center; gap: 5px; font: 600 12px var(--f-head); letter-spacing: 0.06em;
+  text-transform: uppercase; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); white-space: nowrap }
+.pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: block }
+.pill.ok { background: var(--ok-soft); color: var(--ok) }
+.pill.warn { background: var(--warn-soft); color: var(--warn) }
+.pill.bad { background: var(--bad-soft); color: var(--bad) }
+.pill.blue { background: var(--blue-soft); color: var(--blue) }
+.mode { font-size: 14px; padding: 3px 12px }
+.spacer { flex: 1 }
+.meta { color: var(--muted); font-size: 11px }
+.lang { font: 600 12px var(--f-body); padding: 4px 10px; min-width: 64px }
+
+button { font: 600 12px var(--f-body); color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 9px; cursor: pointer }
+button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff }
+button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+
+.app { display: grid; grid-template-columns: minmax(0, 1fr) minmax(500px, 36%); gap: 10px; padding: 10px; min-height: 0 }
+.left { display: grid; grid-template-rows: minmax(0, 1fr) 170px; gap: 10px; min-height: 0; min-width: 0 }
+.right { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto minmax(120px, 1fr); gap: 10px; min-height: 0; overflow: auto }
+.logcard { grid-column: 1 / -1; display: flex; flex-direction: column; min-height: 0 }
+.col { display: flex; flex-direction: column; gap: 10px; min-width: 0 }
+
+.stage { position: relative; min-height: 260px; background: var(--stage); border: 1px solid var(--line); border-radius: 10px; overflow: hidden }
+#gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block }
+.overlay { position: absolute; left: 10px; top: 10px; display: flex; flex-direction: column; gap: 5px; pointer-events: none }
+.overlay .num { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; font-size: 11px }
+.tools { position: absolute; right: 8px; top: 8px; display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end }
+.estop-banner { position: absolute; inset: auto 0 0 0; padding: 6px; text-align: center; font: 700 16px var(--f-head);
+  letter-spacing: 0.15em; color: #fff; background: var(--bad) }
+.nodata { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--stage) 75%, transparent);
+  font: 600 16px var(--f-head); letter-spacing: 0.06em; color: var(--muted); text-align: center; padding: 20px }
+
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; min-width: 0 }
+.card h2 { margin: 0 0 6px; font: 600 12px var(--f-head); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+  display: flex; justify-content: space-between; align-items: center; gap: 8px }
+.big { font: 500 22px var(--f-num); line-height: 1.1 }
+.big small { font-size: 11px; color: var(--muted); margin-left: 3px }
+.row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 2px 0; border-top: 1px dashed var(--line) }
+.row span:first-child { color: var(--muted); white-space: nowrap }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 4px }
+.tags { display: flex; gap: 5px; flex-wrap: wrap; margin: 5px 0 }
+
+.bar { position: relative; height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin: 3px 0 2px }
+.bar .fill { position: absolute; top: 0; bottom: 0; background: var(--blue); border-radius: 5px }
+.bar .tick { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: 0.6 }
+.bar .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--muted); opacity: 0.6 }
+.barlbl { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted) }
+
+svg.dial { width: 100%; max-width: 128px; height: auto; display: block; margin: 0 auto }
+svg.dial text { font-family: var(--f-body); font-size: 10px; fill: var(--muted) }
+
+.bottom { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-height: 0 }
+.bottom .card { display: flex; flex-direction: column; min-height: 0 }
+.trends { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; flex: 1; min-height: 0 }
+.trend { display: flex; flex-direction: column; min-height: 0 }
+.trend canvas { width: 100%; flex: 1; min-height: 0; display: block }
+.trend .head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted) }
+.trend .head b { color: var(--ink); font-family: var(--f-num); font-weight: 500 }
+#log { font: 11px/1.45 var(--f-num); flex: 1; min-height: 0; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted) }
+#log .err { color: var(--bad) }
+.stale .card .big, .stale .card .row span:last-child { opacity: 0.45 }
+
+/* Clickable sections: cards and 3D parts open a detail view */
+.card[data-sec] { cursor: pointer; transition: border-color .15s, box-shadow .15s }
+.card[data-sec]:hover { border-color: var(--blue) }
+.card[data-sec].active { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft) }
+.card[data-sec]:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+.hint { position: absolute; left: 10px; bottom: 10px; font-size: 11px; color: var(--muted); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; pointer-events: none }
+.tags3d { position: absolute; inset: 0; pointer-events: none; overflow: hidden }
+.tag3d { position: absolute; transform: translate(-50%, -100%); font: 500 11px var(--f-num); white-space: nowrap;
+  background: var(--panel); color: var(--ink); border: 1.5px solid var(--blue); border-radius: 6px; padding: 1px 7px }
+.tag3d b { font-family: var(--f-body); font-weight: 600; margin-right: 5px; color: var(--muted) }
+.tag3d.warn { border-color: var(--warn) } .tag3d.bad { border-color: var(--bad) } .tag3d.ok { border-color: var(--ok) }
+.detail { position: absolute; top: 46px; right: 10px; bottom: 10px; width: min(330px, 46%); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.12); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 10px; overflow: auto }
+.detail header { all: unset; display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.detail h3 { margin: 0; font: 700 18px var(--f-head); letter-spacing: 0.06em }
+.dtiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+.dtile { background: var(--bg); border-radius: 8px; padding: 6px 9px; min-width: 0 }
+.dtile span { display: block; font-size: 11px; color: var(--muted) }
+.dtile b { display: block; font: 500 18px var(--f-num); overflow-wrap: anywhere }
+.dtile.wide { grid-column: 1 / -1 }
+.dtile.ok b { color: var(--ok) } .dtile.warn b { color: var(--warn) } .dtile.bad b { color: var(--bad) }
+.dcharts { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 140px }
+.dchart { display: flex; flex-direction: column; flex: 1; min-height: 60px }
+.dchart .head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted) }
+.dchart canvas { flex: 1; width: 100%; min-height: 0 }
+
+/* Small or short screens: let the page scroll instead of squeezing */
+@media (max-width: 1100px), (max-height: 680px) {
+  body { display: block; height: auto }
+  .app { grid-template-columns: minmax(0, 1fr) }
+  .left { grid-template-rows: 60vh 200px }
+  .right { overflow: visible; grid-template-rows: auto 200px }
+}
+@media (max-width: 640px) {
+  .right, .bottom, .trends { grid-template-columns: minmax(0, 1fr) }
+  .left { grid-template-rows: 55vh auto }
+  .trend canvas { height: 80px; flex: none }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">GREENCUT<small data-i18n="brandSub">デジタルツイン</small></div>
+  <span class="pill mode" id="mode"><i></i>—</span>
+  <span class="pill" id="rc"><i></i>RC</span>
+  <span class="pill" id="pc"><i></i>PC</span>
+  <span class="pill" id="estop"><i></i>E-STOP</span>
+  <span class="spacer"></span>
+  <span class="pill" id="link"><i></i>—</span>
+  <span class="meta num" id="rate">– Hz</span>
+  <button type="button" class="lang" id="b-lang" aria-label="Language">EN</button>
+</header>
+
+<div class="app" id="main">
+  <div class="left">
+    <section class="stage" aria-label="3D">
+      <canvas id="gl"></canvas>
+      <div class="overlay">
+        <span class="num" id="o-pose">x 0.00 m · y 0.00 m · θ 0°</span>
+        <span class="num" id="o-dist">–</span>
+      </div>
+      <div class="tools">
+        <button type="button" id="b-follow" aria-pressed="true" data-i18n="follow">追従</button>
+        <button type="button" id="b-side" data-i18n="side">側面</button>
+        <button type="button" id="b-top" data-i18n="top">上面</button>
+        <button type="button" id="b-3d">3D</button>
+        <button type="button" id="b-reset" data-i18n="resetPose">位置リセット</button>
+      </div>
+      <div class="tags3d" id="tags3d"></div>
+      <div class="hint" id="hint" data-i18n="hint">部品またはカードをクリックすると詳細を表示</div>
+      <aside class="detail" id="detail" hidden aria-live="polite">
+        <header><h3 id="d-title">–</h3><button type="button" id="d-close" data-i18n="close">閉じる</button></header>
+        <div class="dtiles" id="d-tiles"></div>
+        <div class="dcharts" id="d-charts"></div>
+      </aside>
+      <div class="estop-banner" id="estop-banner" hidden data-i18n="estopBanner">非常停止</div>
+      <div class="nodata" id="nodata" data-i18n-html="noData"></div>
+    </section>
+
+    <div class="bottom">
+      <div class="card">
+        <h2 data-i18n="trends">トレンド（60秒）</h2>
+        <div class="trends">
+          <div class="trend"><div class="head"><span data-i18n="tPolA">ポリッシャー電流 (A)</span><b id="t-polA">–</b></div><canvas id="c-polA"></canvas></div>
+          <div class="trend"><div class="head"><span data-i18n="tBatAvg">バッテリー上段 平均 (V)</span><b id="t-batTavg">–</b></div><canvas id="c-batTavg"></canvas></div>
+          <div class="trend"><div class="head"><span data-i18n="tBatBAvg">バッテリー下段 平均 (V)</span><b id="t-batBavg">–</b></div><canvas id="c-batBavg"></canvas></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="right">
+    <div class="col">
+      <div class="card" data-sec="drive" tabindex="0">
+        <h2><span data-i18n="drive">走行</span> <span class="pill" id="drv-state">–</span></h2>
+        <div class="pair">
+          <div><div class="big num" id="vx">0.00<small>m/s</small></div><div class="meta" data-i18n="forward">前進</div></div>
+          <div><div class="big num" id="wz">0.00<small>rad/s</small></div><div class="meta" data-i18n="turn">旋回（左 +）</div></div>
+        </div>
+        <div class="barlbl"><span data-i18n="left">左</span><span class="num" id="l-txt">0 / 0 rpm</span></div>
+        <div class="bar"><div class="mid"></div><div class="fill" id="l-fill"></div><div class="tick" id="l-tick"></div></div>
+        <div class="barlbl"><span data-i18n="right">右</span><span class="num" id="r-txt">0 / 0 rpm</span></div>
+        <div class="bar"><div class="mid"></div><div class="fill" id="r-fill"></div><div class="tick" id="r-tick"></div></div>
+        <div class="meta" data-i18n="barNote">バー = 指令値、線 = 目標値（モーター rpm、前進 +）</div>
+      </div>
+
+      <div class="card" data-sec="cylinder" tabindex="0">
+        <h2><span data-i18n="cyl">シリンダー (LINAK)</span> <span class="pill" id="lin-state">–</span></h2>
+        <div class="big num" id="linak">0.0<small>mm</small></div>
+        <div class="bar" style="height:14px"><div class="fill" id="linak-fill" style="left:0"></div></div>
+        <div class="barlbl"><span>0</span><span>155 mm</span></div>
+        <div class="tags">
+          <span class="pill" id="endIn"><i></i><span data-i18n="endIn">縮み切り</span></span>
+          <span class="pill" id="endOut"><i></i><span data-i18n="endOut">伸び切り</span></span>
+        </div>
+        <div class="row"><span data-i18n="padH">パッド高さ</span><span class="num" id="padH">–</span></div>
+        <div class="row"><span data-i18n="boomDeg">ブーム角度</span><span class="num" id="boomDeg">–</span></div>
+        <div class="row"><span data-i18n="adc">AD値</span><span class="num" id="linakRaw">0</span></div>
+      </div>
+
+      <div class="card" data-sec="battery" tabindex="0">
+        <h2 data-i18n="battery">バッテリー</h2>
+        <div class="barlbl"><span data-i18n="batTop">上段</span><span class="num" id="batT">– V</span></div>
+        <div class="bar"><div class="fill" id="batT-fill" style="left:0"></div></div>
+        <div class="barlbl"><span data-i18n="batBot">下段</span><span class="num" id="batB">– V</span></div>
+        <div class="bar"><div class="fill" id="batB-fill" style="left:0"></div></div>
+        <div class="meta" data-i18n="batScale">バー範囲 20–29 V</div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card" data-sec="arm" tabindex="0">
+        <h2><span data-i18n="rotary">アーム旋回</span> <span class="pill" id="rot-state">–</span></h2>
+        <svg class="dial" viewBox="0 0 120 120" aria-hidden="true">
+          <circle cx="60" cy="60" r="50" fill="none" stroke="var(--line)" stroke-width="8"/>
+          <path id="dial-range" d="" fill="none" stroke="var(--blue-soft)" stroke-width="8"/>
+          <g id="dial-ticks"></g>
+          <rect x="47" y="72" width="26" height="34" rx="4" fill="var(--line)"/>
+          <line id="needle" x1="60" y1="60" x2="60" y2="16" stroke="var(--blue)" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="60" cy="60" r="5" fill="var(--ink)"/>
+          <text x="60" y="8" text-anchor="middle" data-i18n="front">前</text>
+          <text x="0" y="0" id="dial-l" text-anchor="middle">L</text>
+          <text x="0" y="0" id="dial-r" text-anchor="middle">R</text>
+        </svg>
+        <div class="big num" style="text-align:center" id="deg">0.0<small>°</small></div>
+        <div class="meta" style="text-align:center" data-i18n="armAngle">アーム角度（左 +）</div>
+        <div class="tags" style="justify-content:center">
+          <span class="pill" id="limL"><i></i><span data-i18n="limL">左リミット</span></span>
+          <span class="pill" id="limR"><i></i><span data-i18n="limR">右リミット</span></span>
+        </div>
+        <div class="row"><span data-i18n="command">指令</span><span class="num" id="rotary">0 %</span></div>
+        <div class="row"><span data-i18n="encoder">エンコーダ</span><span class="num" id="enc">0</span></div>
+        <div class="row"><span data-i18n="speed">速度</span><span class="num" id="erpm">0.0 rpm</span></div>
+        <div class="row"><span data-i18n="calib">校正</span><span class="num" id="cal">–</span></div>
+        <button type="button" id="b-cal" style="margin-top:5px" data-i18n="resetCal">校正をリセット</button>
+      </div>
+
+      <div class="card" data-sec="polisher" tabindex="0">
+        <h2><span data-i18n="polisher">ポリッシャー (GA500)</span> <span class="pill" id="pol-state">–</span></h2>
+        <div class="big num" id="polA">0.0<small>A</small></div>
+        <div class="bar"><div class="fill" id="polA-fill" style="left:0"></div></div>
+        <div class="barlbl"><span>0</span><span data-i18n="rated">定格 9.6 A</span></div>
+        <div class="row"><span data-i18n="freq">周波数</span><span class="num" id="polHz">0.00 Hz</span></div>
+        <div class="row"><span data-i18n="volt">電圧</span><span class="num" id="polV">0.0 V</span></div>
+        <div class="row"><span data-i18n="power">電力</span><span class="num" id="polKW">– kW</span></div>
+        <div class="row"><span data-i18n="temp">フィン温度</span><span class="num" id="polTemp">– °C</span></div>
+        <div class="row"><span data-i18n="invState">インバーター状態</span><span class="num" id="polState">–</span></div>
+        <div class="row"><span data-i18n="gaLink">GA500 通信</span><span class="num" id="polOk">–</span></div>
+      </div>
+    </div>
+
+    <div class="card logcard">
+      <h2 data-i18n="log">ロボットログ</h2>
+      <pre id="log"></pre>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script>
+(() => {   // own scope: nothing here clashes with globals from other scripts
+// ---- Calibration (adjust to the real robot) ----
+const CFG = {
+  maxRpm: 3800,              // motor rpm at full speed
+  // Motor rpm sign for 'crawler forward' (firmware INVERT_*_MOTOR, fixed 2026-11-16)
+  fwdSignL: 1,               // left driver: + rpm = forward
+  fwdSignR: -1,              // right driver: - rpm = forward (mirrored)
+  linakMm: [0, 155],         // cylinder stroke
+  // Boom angle from the cylinder. The polisher is fixed to the shaft end, so it tilts with the boom.
+  boomFloorDeg: -43,         // boom angle with the polisher pad flat on the floor (photo IMG_0125)
+  polUpMm: 4,                // measured point: cylinder fully retracted (4 mm)...
+  polUpHeightM: 0.40,        // ...where the pad is ~40 cm above the floor
+  polFloorMm: 109.1,         // cylinder when the pad touches the floor (measured)
+  // Arm rotation. Encoder counts measured 2026-11-16: left limit 5496, centre 7587, right limit 9874.
+  // The encoder is geared (~394° of encoder turn over the whole range), so the real range is
+  // only an estimate: about 60° in total. Split by the counts: left 2091, right 2287.
+  rotaryEncL: 5496, rotaryEncR: 9874,       // default calibration (re-learned when a limit is hit)
+  rotaryLimitL: 28.7, rotaryLimitR: 31.3,   // arm angle at the left (+) / right (−) limit, degrees
+  // Until both limits have been touched once, the angle comes from the encoder deg:
+  turretFromDeg: 1,          // +1/-1: direction of encoder deg vs arm angle (left +)
+  turretZeroDeg: 0,          // encoder deg when the arm points forward
+  batV: [20, 29],
+  polRatedA: 9.6,
+  staleMs: 1000,
+};
+
+
+// ---- Language (Japanese by default, English via the top-right button) ----
+const I18N = {
+  ja: {
+    brandSub: 'デジタルツイン', follow: '追従', side: '側面', top: '上面', resetPose: '位置リセット',
+    estopBanner: '非常停止', noData: 'ロボットからのデータがありません。<br>twin_server.py（または --demo）を起動してください。',
+    trends: 'トレンド（60秒）', tPolA: 'ポリッシャー電流 (A)', tLinak: 'シリンダー (mm)', tBat: 'バッテリー上段 (V)', tBatAvg: 'バッテリー上段 平均 (V)', tBatBAvg: 'バッテリー下段 平均 (V)', log: 'ロボットログ',
+    drive: '走行', forward: '前進', turn: '旋回（左 +）', left: '左', right: '右', barNote: 'バー = 指令値、線 = 目標値（モーター rpm、前進 +）',
+    cyl: 'シリンダー (LINAK)', endIn: '縮み切り', endOut: '伸び切り', padH: 'パッド高さ', boomDeg: 'ブーム角度', adc: 'AD値',
+    battery: 'バッテリー', batTop: '上段', batBot: '下段', batScale: 'バー範囲 20–29 V',
+    rotary: 'アーム旋回', front: '前', armAngle: 'アーム角度（左 +）', limL: '左リミット', limR: '右リミット',
+    command: '指令', encoder: 'エンコーダ', speed: '速度', calib: '校正', resetCal: '校正をリセット',
+    polisher: 'ポリッシャー (GA500)', rated: '定格 9.6 A', freq: '周波数', volt: '電圧', gaLink: 'GA500 通信',
+    power: '電力', temp: 'フィン温度', invState: 'インバーター状態', dcBus: '直流電圧', hours: '累積運転時間',
+    invRun: '運転中', invReady: '準備完了', invNotReady: '準備未完了', invFault: f => `故障 ${f}`, invAlarm: a => `警告 ${a}`,
+    faultCode: '故障コード', alarmCode: '警告コード', sKW: '電力 (kW)', sTemp: 'フィン温度 (°C)',
+    MANUAL: '手動', AUTO: '自動', SAFE: '安全停止',
+    waiting: 'データ待ち', serverLost: 'サーバー切断', stopped: 'データ停止', live: 'ライブ',
+    estopOn: '非常停止 作動', estopOk: '非常停止 OK', moving: '走行中', still: '停止',
+    turningL: '左旋回', turningR: '右旋回', stop: '停止', linPlus: '動作 +', linMinus: '動作 −',
+    on: '運転', off: '停止', ok: '正常', noReply: '応答なし',
+    calOk: 'OK', calNeed: l => `${l} リミットに一度当ててください`,
+    onFloorPress: '接地（押付け）', onFloor: '接地', down: '° 下向き',
+    dist: m => `走行距離 ${m} m（推定）`, openViaServer: '[twin] twin_server.py 経由でページを開いてください',
+    hint: '部品またはカードをクリックすると詳細を表示', close: '閉じる',
+    distance: '走行距離（推定）', mode: 'モード', loadPct: '負荷率', peak: '最大電流（今回）', link: '通信',
+    diff: '上下差', minTop: '上段 最低（今回）', minBot: '下段 最低（今回）', limits: 'リミット', angleSpeed: '旋回速度',
+    encSpan: 'リミット間のエンコーダ回転角（L→R）', endStops: 'ストロークエンド', none: 'なし', topBatTag: '上段', botBatTag: '下段', armTag: 'アーム',
+    sTurn: '旋回 (rad/s)', sSpeed: '前進速度 (m/s)', sArm: 'アーム角度 (°)', sPad: 'パッド高さ (cm)', sHz: '周波数 (Hz)', sBatB: 'バッテリー下段 (V)',
+  },
+  en: {
+    brandSub: 'DIGITAL TWIN', follow: 'Follow', side: 'Side', top: 'Top', resetPose: 'Reset pose',
+    estopBanner: 'EMERGENCY STOP', noData: 'No data from the robot yet.<br>Start twin_server.py (or --demo).',
+    trends: '60 s trends', tPolA: 'Polisher current (A)', tLinak: 'Cylinder (mm)', tBat: 'Battery top (V)', tBatAvg: 'Battery top, average (V)', tBatBAvg: 'Battery bottom, average (V)', log: 'Robot log',
+    drive: 'Drive', forward: 'forward', turn: 'turn (left +)', left: 'Left', right: 'Right', barNote: 'Bar = sent, line = target (motor rpm, forward +)',
+    cyl: 'Cylinder (LINAK)', endIn: 'Fully retracted', endOut: 'Fully extended', padH: 'Pad height', boomDeg: 'Boom angle', adc: 'ADC',
+    battery: 'Battery', batTop: 'Top', batBot: 'Bottom', batScale: 'Bar range 20–29 V',
+    rotary: 'Arm rotation', front: 'front', armAngle: 'arm angle (left +)', limL: 'Left limit', limR: 'Right limit',
+    command: 'Command', encoder: 'Encoder', speed: 'Speed', calib: 'Calibration', resetCal: 'Reset calibration',
+    polisher: 'Polisher (GA500)', rated: 'rated 9.6 A', freq: 'Frequency', volt: 'Voltage', gaLink: 'GA500 link',
+    power: 'Power', temp: 'Heatsink temp', invState: 'Inverter state', dcBus: 'DC bus', hours: 'Operation time',
+    invRun: 'running', invReady: 'ready', invNotReady: 'not ready', invFault: f => `fault ${f}`, invAlarm: a => `warning ${a}`,
+    faultCode: 'Fault code', alarmCode: 'Warning code', sKW: 'Power (kW)', sTemp: 'Heatsink temp (°C)',
+    MANUAL: 'MANUAL', AUTO: 'AUTO', SAFE: 'SAFE',
+    waiting: 'Waiting for data', serverLost: 'Server disconnected', stopped: 'Data stopped', live: 'LIVE',
+    estopOn: 'E-STOP ACTIVE', estopOk: 'E-STOP OK', moving: 'moving', still: 'stopped',
+    turningL: 'turning left', turningR: 'turning right', stop: 'stop', linPlus: 'moving +', linMinus: 'moving −',
+    on: 'on', off: 'off', ok: 'OK', noReply: 'no response',
+    calOk: 'OK', calNeed: l => `touch limit ${l} once`,
+    onFloorPress: 'on floor (pressing)', onFloor: 'on floor', down: '° down',
+    dist: m => `distance ${m} m (estimate)`, openViaServer: '[twin] open this page through twin_server.py',
+    hint: 'Click a part or a card for details', close: 'Close',
+    distance: 'Distance (estimate)', mode: 'Mode', loadPct: 'Load', peak: 'Peak current (session)', link: 'Link',
+    diff: 'Top − bottom', minTop: 'Top lowest (session)', minBot: 'Bottom lowest (session)', limits: 'Limits', angleSpeed: 'Rotation speed',
+    encSpan: 'Encoder turn between limits (L→R)', endStops: 'End of stroke', none: 'none', topBatTag: 'Top', botBatTag: 'Bottom', armTag: 'Arm',
+    sTurn: 'Turn (rad/s)', sSpeed: 'Speed (m/s)', sArm: 'Arm angle (°)', sPad: 'Pad height (cm)', sHz: 'Frequency (Hz)', sBatB: 'Battery bottom (V)',
+  },
+};
+let lang = 'ja';
+try { if (localStorage.getItem('greencut.lang') === 'en') lang = 'en'; } catch (e) {}
+const tr = (k, ...a) => { const v = I18N[lang][k]; return typeof v === 'function' ? v(...a) : v; };
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = tr(el.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-html]').forEach(el => { el.innerHTML = tr(el.dataset.i18nHtml); });
+  document.getElementById('b-lang').textContent = lang === 'ja' ? 'English' : '日本語';
+  if (typeof S !== 'undefined' && S) renderCards(S);
+  if (typeof renderDetail === 'function') renderDetail();
+}
+document.getElementById('b-lang').onclick = () => {
+  lang = lang === 'ja' ? 'en' : 'ja';
+  try { localStorage.setItem('greencut.lang', lang); } catch (e) {}
+  applyLang();
+};
+
+// GA500 fault (U2-01) and minor fault / warning (007Fh) codes -> keypad names (Table 6.18)
+const GA_FAULTS = { 2: 'Uv1', 3: 'Uv2', 4: 'Uv3', 5: 'SC', 6: 'GF', 7: 'oC', 8: 'ov', 9: 'oH', 10: 'oH1', 11: 'oL1', 12: 'oL2',
+  13: 'oL3', 14: 'oL4', 15: 'rr', 16: 'rH', 27: 'PF', 28: 'LF', 29: 'oH3', 31: 'Err', 32: 'oH4', 33: 'CE', 34: 'bUS', 37: 'CF',
+  48: 'oFx', 54: 'LF2', 66: 'EF1', 67: 'EF2', 70: 'CoF' };
+const GA_ALARMS = { 1: 'Uv', 2: 'ov', 3: 'oH', 4: 'oH2', 5: 'oL3', 6: 'oL4', 7: 'EF', 8: 'bb', 20: 'CE', 21: 'bUS', 22: 'CALL',
+  23: 'oL1', 24: 'oL2', 34: 'oH3', 42: 'dnE', 52: 'HCA', 53: 'LT-1', 54: 'LT-2', 59: 'SToF', 66: 'TrPC', 67: 'LT-3', 68: 'LT-4' };
+const gaName = (map, c) => c ? `${map[c] || 'code'} (${c})` : '';
+function invState(d) {
+  if (!d.polOk) return [tr('noReply'), 'bad'];
+  if (d.polFault) return [tr('invFault', gaName(GA_FAULTS, d.polFaultCode)), 'bad'];
+  if (d.polAlarmCode) return [tr('invAlarm', gaName(GA_ALARMS, d.polAlarmCode)), 'warn'];
+  if (d.polRun) return [tr('invRun'), 'ok'];
+  return [d.polReady ? tr('invReady') : tr('invNotReady'), d.polReady ? '' : 'warn'];
+}
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fx = (v, d) => (typeof v === 'number' ? v.toFixed(d) : '–');
+
+// ---- Data link ----
+let S = null, lastRx = 0, rxTimes = [];
+const hist = { polA: [], polHz: [], polKW: [], polTemp: [], linak: [], padH: [], batTavg: [], batBavg: [], vx: [], wz: [], arm: [] };
+// Battery voltage jumps with the load, so the charts show a moving average
+const BAT_AVG_S = 10;
+const BAT_MIN_SPAN_V = 0.5;   // battery charts never zoom in closer than this
+const batWin = { batT: [], batB: [] };
+function batAverage(key, t, v) {
+  const w = batWin[key];
+  if (v > 1) w.push([t, v]);
+  while (w.length && w[0][0] < t - BAT_AVG_S) w.shift();
+  return w.length ? w.reduce((a, p) => a + p[1], 0) / w.length : undefined;
+}
+const stats = { peakA: 0, minT: Infinity, minB: Infinity };
+let focus = null;   // section shown in the detail panel (drive, arm, cylinder, polisher, battery)
+
+// Arm angle calibration: the encoder count seen at each limit switch.
+// Both known -> angle = linear between −limit (right) and +limit (left).
+let cal = { encL: CFG.rotaryEncL, encR: CFG.rotaryEncR };
+try {   // keep the defaults for any value the browser has not learned yet
+  const saved = JSON.parse(localStorage.getItem('greencut.rotaryCal') || '{}');
+  for (const k of ['encL', 'encR']) if (typeof saved[k] === 'number') cal[k] = saved[k];
+} catch (e) {}
+function saveCal() { try { localStorage.setItem('greencut.rotaryCal', JSON.stringify(cal)); } catch (e) {} }
+function armAngle(d) {
+  if (typeof d.enc === 'number') {
+    if (d.limL && cal.encL !== d.enc) { cal.encL = d.enc; saveCal(); }
+    if (d.limR && cal.encR !== d.enc) { cal.encR = d.enc; saveCal(); }
+    if (cal.encL != null && cal.encR != null && cal.encL !== cal.encR)
+      return -CFG.rotaryLimitR + (CFG.rotaryLimitL + CFG.rotaryLimitR) * (d.enc - cal.encR) / (cal.encL - cal.encR);
+  }
+  if (d.limL) return CFG.rotaryLimitL;
+  if (d.limR) return -CFG.rotaryLimitR;
+  return ((CFG.turretFromDeg * ((d.deg || 0) - CFG.turretZeroDeg)) % 360 + 540) % 360 - 180;
+}
+let armDeg = 0;
+function onStatus(d, src) {
+  S = d; lastRx = performance.now(); armDeg = armAngle(d);
+  rxTimes.push(lastRx); while (rxTimes.length && lastRx - rxTimes[0] > 1000) rxTimes.shift();
+  $('link').dataset.src = src;
+  const t = Date.now() / 1000;
+  const derived = { arm: armDeg, padH: Math.max(0, padHeight(boomDegFromLinak(d.linak || 0))) * 100,
+    batTavg: batAverage('batT', t, d.batT), batBavg: batAverage('batB', t, d.batB) };
+  for (const k in hist) {
+    const v = k in derived ? derived[k] : d[k];
+    if (typeof v === 'number') { hist[k].push([t, v]); while (hist[k][0][0] < t - 60) hist[k].shift(); }
+  }
+  if (typeof d.polA === 'number') stats.peakA = Math.max(stats.peakA, d.polA);
+  if (d.batT > 1) stats.minT = Math.min(stats.minT, d.batT);
+  if (d.batB > 1) stats.minB = Math.min(stats.minB, d.batB);
+  renderCards(d);
+}
+function addLog(line) {
+  const el = $('log'), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  const span = document.createElement('span');
+  if (line.startsWith('@error')) span.className = 'err';
+  span.textContent = new Date().toLocaleTimeString() + '  ' + line + '\n';
+  el.appendChild(span);
+  while (el.childNodes.length > 200) el.removeChild(el.firstChild);
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+try {
+  const es = new EventSource('/events');
+  es.onmessage = e => { const m = JSON.parse(e.data); if (m.type === 'status') onStatus(m.data, m.source); else addLog(m.line); };
+  es.onerror = () => { $('link').className = 'pill bad'; $('link').lastChild.textContent = tr('serverLost'); };
+} catch (e) { addLog(tr('openViaServer')); }
+
+// ---- Cards ----
+function pill(id, cls, text) { const el = $(id); el.className = 'pill ' + cls; if (text != null) el.lastChild.textContent = text; }
+function wheelBar(side, cmd, tgt) {
+  const sign = side === 'l' ? CFG.fwdSignL : CFG.fwdSignR;
+  const c = clamp(sign * cmd / CFG.maxRpm, -1, 1), g = clamp(sign * tgt / CFG.maxRpm, -1, 1);
+  const f = $(side + '-fill');
+  f.style.left = (50 + Math.min(0, c) * 50) + '%'; f.style.width = Math.abs(c) * 50 + '%';
+  $(side + '-tick').style.left = `calc(${50 + g * 50}% - 1px)`;
+  $(side + '-txt').textContent = `${Math.round(sign * cmd)} / ${Math.round(sign * tgt)} rpm`;
+}
+function fill(id, frac, cls) { const f = $(id); f.style.width = clamp(frac, 0, 1) * 100 + '%'; f.style.background = cls ? `var(--${cls})` : ''; }
+function renderCards(d) {
+  pill('mode', d.mode === 'AUTO' ? 'blue' : d.mode === 'MANUAL' ? 'ok' : 'bad', tr(d.mode) || d.mode);
+  pill('rc', d.rc ? 'ok' : 'bad'); pill('pc', d.pc ? 'ok' : '');
+  pill('estop', d.estop ? 'bad' : 'ok', d.estop ? tr('estopOn') : tr('estopOk'));
+  $('estop-banner').hidden = !d.estop;
+
+  $('vx').firstChild.textContent = fx(d.vx, 2); $('wz').firstChild.textContent = fx(d.wz, 2);
+  wheelBar('l', d.cmdL || 0, d.tgtL || 0); wheelBar('r', d.cmdR || 0, d.tgtR || 0);
+  const moving = Math.abs(d.cmdL || 0) + Math.abs(d.cmdR || 0) > 0;
+  pill('drv-state', moving ? 'blue' : '', moving ? tr('moving') : tr('still'));
+
+  $('deg').firstChild.textContent = fx(armDeg, 1);
+  $('needle').setAttribute('transform', `rotate(${-armDeg} 60 60)`);
+  $('dial-l').style.fill = d.limL ? 'var(--bad)' : ''; $('dial-r').style.fill = d.limR ? 'var(--bad)' : '';
+  $('cal').textContent = cal.encL != null && cal.encR != null ? `${tr('calOk')} (L ${cal.encL}, R ${cal.encR})`
+    : tr('calNeed', [cal.encL == null ? 'L' : '', cal.encR == null ? 'R' : ''].filter(Boolean).join(' & '));
+  pill('limL', d.limL ? 'bad' : 'ok'); pill('limR', d.limR ? 'bad' : 'ok');
+  $('rotary').textContent = (d.rotary ?? 0) + ' %'; $('enc').textContent = `${d.enc ?? '–'} (${fx(d.deg, 1)}°)`; $('erpm').textContent = fx(d.rpm, 1) + ' rpm';
+  pill('rot-state', d.rotary ? 'blue' : '', d.rotary > 0 ? tr('turningL') : d.rotary < 0 ? tr('turningR') : tr('stop'));
+
+  $('linak').firstChild.textContent = fx(d.linak, 1);
+  fill('linak-fill', (d.linak - CFG.linakMm[0]) / (CFG.linakMm[1] - CFG.linakMm[0]));
+  pill('endIn', d.endIn ? 'warn' : ''); pill('endOut', d.endOut ? 'warn' : '');
+  $('linakRaw').textContent = d.linakRaw ?? '–';
+  pill('lin-state', d.linear ? 'blue' : '', d.linear > 0 ? tr('linPlus') : d.linear < 0 ? tr('linMinus') : tr('stop'));
+
+  $('polA').firstChild.textContent = fx(d.polA, 1);
+  const load = (d.polA || 0) / CFG.polRatedA;
+  fill('polA-fill', load, load > 1 ? 'bad' : load > 0.8 ? 'warn' : '');
+  $('polHz').textContent = fx(d.polHz, 2) + ' Hz'; $('polV').textContent = fx(d.polV, 1) + ' V';
+  $('polOk').textContent = d.polOk ? tr('ok') : tr('noReply');
+  $('polOk').style.color = d.polOk ? 'var(--ok)' : 'var(--bad)';
+  $('polKW').textContent = fx(d.polKW, 2) + ' kW';
+  $('polTemp').textContent = (d.polTemp ?? '–') + ' °C';
+  const [inv, invCls] = invState(d);
+  $('polState').textContent = inv; $('polState').style.color = invCls ? `var(--${invCls})` : '';
+  pill('pol-state', d.polOk && d.polFault ? 'bad' : d.polisher ? 'ok' : '', d.polOk && d.polFault ? tr('invFault', '') : d.polisher ? tr('on') : tr('off'));
+
+  for (const k of ['batT', 'batB']) {
+    $(k).textContent = fx(d[k], 2) + ' V';
+    const f = (d[k] - CFG.batV[0]) / (CFG.batV[1] - CFG.batV[0]);
+    fill(k + '-fill', f, f < 0.2 ? 'bad' : f < 0.4 ? 'warn' : 'ok');
+  }
+}
+$('b-cal').onclick = () => { cal = { encL: CFG.rotaryEncL, encR: CFG.rotaryEncR }; saveCal(); };
+(function dialTicks() {
+  const limL = CFG.rotaryLimitL, limR = CFG.rotaryLimitR, P = (a, r) => [60 - r * Math.sin(a * Math.PI / 180), 60 - r * Math.cos(a * Math.PI / 180)];   // left (+) drawn to the left
+  let s = '';
+  for (let a = -90; a <= 90; a += 15) {
+    const [x1, y1] = P(a, 44), [x2, y2] = P(a, 50);
+    s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--muted)" stroke-width="${a === 0 ? 2.5 : 1}"/>`;
+  }
+  for (const a of [limL, -limR]) {   // limit ticks
+    const [x1, y1] = P(a, 42), [x2, y2] = P(a, 52);
+    s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--bad)" stroke-width="2.5"/>`;
+  }
+  $('dial-ticks').innerHTML = s;
+  const [lx, ly] = P(limL, 50), [rx, ry] = P(-limR, 50);
+  $('dial-range').setAttribute('d', `M${lx} ${ly} A50 50 0 0 1 ${rx} ${ry}`);
+  const [tlx, tly] = P(limL + 12, 56), [trx, try_] = P(-limR - 12, 56);
+  $('dial-l').setAttribute('x', tlx); $('dial-l').setAttribute('y', tly + 3);
+  $('dial-r').setAttribute('x', trx); $('dial-r').setAttribute('y', try_ + 3);
+})();
+
+applyLang();
+$('link').lastChild.textContent = tr('waiting');
+
+// ---- Trends ----
+function drawTrend(key, color, fmt, minSpan = 0) {
+  const c = $('c-' + key), ctx = c.getContext('2d'), dpr = devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const cs = getComputedStyle(document.documentElement);
+  const pts = hist[key]; const now = Date.now() / 1000;
+  ctx.strokeStyle = cs.getPropertyValue('--line'); ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(0, h * i / 4); ctx.lineTo(w, h * i / 4); ctx.stroke(); }
+  if (pts.length < 2) { $('t-' + key).textContent = '–'; return; }
+  let lo = Infinity, hi = -Infinity; for (const p of pts) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
+  const span = Math.max(minSpan, 1e-6);   // small noise stays flat instead of filling the chart
+  if (hi - lo < span) { const mid = (hi + lo) / 2; hi = mid + span / 2; lo = mid - span / 2; }
+  if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; } const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const X = t => (t - (now - 60)) / 60 * w, Y = v => h - (v - lo) / (hi - lo) * h;
+  const col = cs.getPropertyValue(color);
+  ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+  ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.lineTo(X(pts[pts.length - 1][0]), h); ctx.lineTo(X(pts[0][0]), h); ctx.closePath();
+  ctx.globalAlpha = 0.12; ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = 1;
+  const last = pts[pts.length - 1]; ctx.beginPath(); ctx.arc(X(last[0]), Y(last[1]), 3, 0, 7); ctx.fillStyle = col; ctx.fill();
+  ctx.fillStyle = cs.getPropertyValue('--muted'); ctx.font = '10px ' + cs.getPropertyValue('--f-num');
+  ctx.fillText(fmt(hi - pad), 4, 11); ctx.fillText(fmt(lo + pad), 4, h - 4);
+  $('t-' + key).textContent = fmt(last[1]);
+}
+
+function drawSeries(c, pts, color, fmt, minSpan = 0) {
+  const ctx = c.getContext('2d'), dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (!w || !h) return;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const cs = getComputedStyle(document.documentElement), now = Date.now() / 1000;
+  ctx.strokeStyle = cs.getPropertyValue('--line'); ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(0, h * i / 4); ctx.lineTo(w, h * i / 4); ctx.stroke(); }
+  if (pts.length < 2) return;
+  let lo = Infinity, hi = -Infinity; for (const p of pts) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
+  const span = Math.max(minSpan, 1e-6);
+  if (hi - lo < span) { const mid = (hi + lo) / 2; hi = mid + span / 2; lo = mid - span / 2; }
+  if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; } const padv = (hi - lo) * 0.12; lo -= padv; hi += padv;
+  const X = t => (t - (now - 60)) / 60 * w, Y = v => h - (v - lo) / (hi - lo) * h, col = cs.getPropertyValue(color);
+  ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+  ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.lineTo(X(pts[pts.length - 1][0]), h); ctx.lineTo(X(pts[0][0]), h); ctx.closePath();
+  ctx.globalAlpha = 0.12; ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = 1;
+  const last = pts[pts.length - 1]; ctx.beginPath(); ctx.arc(X(last[0]), Y(last[1]), 3, 0, 7); ctx.fillStyle = col; ctx.fill();
+  ctx.fillStyle = cs.getPropertyValue('--muted'); ctx.font = '10px ' + cs.getPropertyValue('--f-num');
+  ctx.fillText(fmt(hi - padv), 4, 11); ctx.fillText(fmt(lo + padv), 4, h - 4);
+}
+
+// ---- 3D twin ----
+const canvas = $('gl'), stage = canvas.parentElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 200);
+const controls = new THREE.OrbitControls(camera, canvas);
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8288, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(3, 6, 2); scene.add(sun);
+
+const floor = new THREE.GridHelper(40, 80, 0x8c9196, 0x8c9196);
+floor.material.transparent = true; floor.material.opacity = 0.35; scene.add(floor);
+
+const M = (c, o) => new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: 0.7, metalness: 0.15 }, o || {}));
+const matBody = M(0x2b2f33), matTrack = M(0x161718, { roughness: 0.95 }), matWheel = M(0x1b1d1f),
+      matRim = M(0x34383c, { side: THREE.DoubleSide }), matFrame = M(0x202326),
+      matBlue = M(0x2546a3), matSteel = M(0xb9bcbf, { metalness: 0.6, roughness: 0.4 }), matConcrete = M(0x9f9b92, { roughness: 1, metalness: 0 }),
+      matBellow = M(0x121314, { roughness: 0.9 }), matRed = M(0xd22a2a);
+
+// Robot frame: x forward (arm side), y up, z right. Sizes in metres,
+// measured from the side photo (IMG_0125, ~1.47 mm per pixel).
+const robot = new THREE.Group(); scene.add(robot);
+const R = 0.12, T = 0.02, LUG = 0.02, HALF_L = 0.37, TW = 0.15, ZC = 0.3;
+const YC = R + T + LUG;   // wheel axle height (0.16 m)
+
+function stadium(r) {
+  const s = new THREE.Shape(); s.moveTo(-HALF_L, -r); s.lineTo(HALF_L, -r); s.absarc(HALF_L, 0, r, -Math.PI / 2, Math.PI / 2, false);
+  s.lineTo(-HALF_L, r); s.absarc(-HALF_L, 0, r, Math.PI / 2, 3 * Math.PI / 2, false); return s;
+}
+function trackPoint(d, r) {
+  const st = 2 * HALF_L, arc = Math.PI * r, P = 2 * st + 2 * arc; d = ((d % P) + P) % P;
+  if (d < st) return [-HALF_L + d, -r, 0]; d -= st;
+  if (d < arc) { const a = -Math.PI / 2 + d / r; return [HALF_L + r * Math.cos(a), r * Math.sin(a), a + Math.PI / 2]; } d -= arc;
+  if (d < st) return [HALF_L - d, r, Math.PI]; d -= st;
+  const a = Math.PI / 2 + d / r; return [-HALF_L + r * Math.cos(a), r * Math.sin(a), a + Math.PI / 2];
+}
+const LUG_R = R + T + LUG / 2, LUG_P = 4 * HALF_L + 2 * Math.PI * LUG_R;
+function wheel(r, sd, big) {
+  const w = new THREE.Group();
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r, TW * 0.85, 40), matWheel); disc.rotation.x = Math.PI / 2; w.add(disc);
+  const face = sd * TW * 0.43;
+  const rim = new THREE.Mesh(new THREE.RingGeometry(r * 0.8, r, 40), matRim); rim.position.z = face; rim.rotation.y = sd < 0 ? Math.PI : 0; w.add(rim);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.22, r * 0.22, TW * 0.95, 20), matRim); hub.rotation.x = Math.PI / 2; w.add(hub);
+  const bolt = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.08, r * 0.08, TW, 12), matSteel); bolt.rotation.x = Math.PI / 2; w.add(bolt);
+  if (big) for (let k = 0; k < 5; k++) {
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(r * 0.62, r * 0.13, 0.01), matRim);
+    sp.geometry.translate(r * 0.5, 0, 0); sp.rotation.z = k * 2 * Math.PI / 5; sp.position.z = face; w.add(sp);
+  }
+  return w;
+}
+const sides = [];
+[-1, 1].forEach(sd => {
+  const g = new THREE.Group(); g.position.set(0, YC, sd * ZC); robot.add(g);
+  const sh = stadium(R + T); sh.holes.push(new THREE.Path(stadium(R).getPoints(48).reverse()));
+  const band = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: TW, bevelEnabled: false, curveSegments: 36 }), matTrack);
+  band.position.z = -TW / 2; g.add(band);
+  const lugs = [], lugGeo = new THREE.BoxGeometry(0.03, LUG, TW);
+  for (let i = 0; i < 44; i++) { const m = new THREE.Mesh(lugGeo, matTrack); g.add(m); lugs.push(m); }
+  const wheels = [];
+  for (const [x, y, r, big] of [[HALF_L, 0, R, true], [-HALF_L, 0, R, true], [0.08, -0.06, 0.065, false]]) {
+    const w = wheel(r, sd, big); w.position.set(x, y, 0); g.add(w); wheels.push([w, r]);
+  }
+  // rear tensioner block
+  const ten = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.02), matBody); ten.position.set(-0.2, 0.0, sd * (TW / 2 + 0.012)); g.add(ten);
+  sides.push({ lugs, wheels, dist: 0 });
+});
+
+// Hull: low front at the turret, chamfered up to a tall rear box
+const HULL_Y0 = 0.335;
+const hull = new THREE.Shape();
+hull.moveTo(0.27, 0); hull.lineTo(0.27, 0.16); hull.lineTo(0.11, 0.325); hull.lineTo(-0.44, 0.325);
+hull.quadraticCurveTo(-0.49, 0.325, -0.49, 0.28); hull.lineTo(-0.49, 0); hull.closePath();
+const body = new THREE.Mesh(new THREE.ExtrudeGeometry(hull, { depth: 0.6, bevelEnabled: false, curveSegments: 8 }), matBody);
+body.position.set(0, HULL_Y0, -0.3); robot.add(body);
+const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.06, 0.72), matFrame); chassis.position.set(-0.01, HULL_Y0 - 0.005, 0); robot.add(chassis);
+const nose = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.06, 0.5), matFrame); nose.position.set(0.47, HULL_Y0 + 0.02, 0); robot.add(nose);
+for (const z of [-0.302, 0.302]) {
+  const b = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.02, 16), matRed); b.rotation.x = Math.PI / 2; b.position.set(0.06, HULL_Y0 + 0.09, z); robot.add(b);
+}
+for (const z of [-0.36, 0.36]) {   // front tow lugs
+  const h = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, 0.02), matFrame); h.position.set(0.5, 0.22, z * 0.75); h.rotation.z = 0.5; robot.add(h);
+}
+
+// Turret (rotary, encoder deg) -> boom (pitch, LINAK) -> polisher on the floor
+const TURRET_X = 0.405, TURRET_Y = 0.40;
+const turret = new THREE.Group(); turret.position.set(TURRET_X, TURRET_Y, 0); robot.add(turret);
+const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.04, 32), matFrame); ring.position.y = 0.0; turret.add(ring);
+const tBox = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.17, 0.26), matBlue); tBox.position.set(-0.01, 0.105, 0); turret.add(tBox);
+// Limit stops at the left/right limit angles on the deck (left = −z). They light up when the switch is hit.
+const limitMarks = {};
+for (const [key, sign] of [['L', 1], ['R', -1]]) {
+  const a = (sign > 0 ? CFG.rotaryLimitL : -CFG.rotaryLimitR) * Math.PI / 180, x = TURRET_X + Math.cos(a) * 0.2, z = -Math.sin(a) * 0.2;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.03), new THREE.MeshBasicMaterial({ color: 0x5a2222 }));
+  m.position.set(x, TURRET_Y + 0.02, z); m.rotation.y = a; robot.add(m); limitMarks[key] = m;
+}
+const PIVOT = new THREE.Vector3(0.067, 0.31, 0);
+const plate = new THREE.Shape();
+plate.moveTo(-0.1, 0.02); plate.lineTo(0.11, 0.02); plate.lineTo(0.12, 0.3); plate.absarc(PIVOT.x, PIVOT.y, 0.05, 0, Math.PI, false);
+plate.lineTo(-0.1, 0.24); plate.closePath();
+for (const z of [-0.105, 0.085]) {
+  const p = new THREE.Mesh(new THREE.ExtrudeGeometry(plate, { depth: 0.02, bevelEnabled: false }), matBody); p.position.z = z; turret.add(p);
+}
+const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.25, 12), matSteel); pin.rotation.x = Math.PI / 2; pin.position.copy(PIVOT); turret.add(pin);
+
+// Boom frame: origin at the pivot, +x along the rail toward the bellows (front).
+const boom = new THREE.Group(); boom.position.copy(PIVOT); turret.add(boom);
+const RAIL_Y = 0.09;
+const rail = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.1, 0.11), matBody); rail.position.set(-0.13, RAIL_Y, 0); boom.add(rail);
+for (let k = 0; k < 6; k++) {
+  const c = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.06, 0.13), matBody); c.position.set(-0.42 + k * 0.12, RAIL_Y + 0.08, 0); boom.add(c);
+}
+const SHAFT_Y = RAIL_Y + 0.08;   // telescopic shaft axis: along the rail, through the bellows, out to the polisher
+const head = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.12, 0.12), matSteel); head.position.set(-0.5, RAIL_Y + 0.08, 0); boom.add(head);
+const headCap = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 20), matSteel); headCap.rotation.x = Math.PI / 2; headCap.position.set(-0.5, RAIL_Y + 0.16, 0); boom.add(headCap);
+const CYL_TOP_LOCAL = new THREE.Vector3(-0.31, -0.01, 0);
+const ear = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.06), matBody); ear.position.set(-0.31, 0.04, 0); boom.add(ear);
+// Bellows boot over the telescopic shaft: square accordion (4-sided lathe of a zigzag)
+const BELLOWS_X = 0.24, BELLOWS_LEN = 0.3, BELLOWS_Y = SHAFT_Y;
+const folds = [];
+for (let i = 0; i <= 16; i++) folds.push(new THREE.Vector2((i % 2 ? 0.125 : 0.145) * Math.SQRT2, i * BELLOWS_LEN / 16));
+const bellowsGeo = new THREE.LatheGeometry(folds, 4); bellowsGeo.rotateY(Math.PI / 4); bellowsGeo.rotateZ(-Math.PI / 2);
+const bellowsMesh = new THREE.Mesh(bellowsGeo, M(0x141516, { roughness: 0.85, flatShading: true, side: THREE.DoubleSide }));
+bellowsMesh.position.set(BELLOWS_X, BELLOWS_Y, 0); boom.add(bellowsMesh);
+const endPlate = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.3, 0.3), matFrame); endPlate.position.set(BELLOWS_X + BELLOWS_LEN, BELLOWS_Y, 0); boom.add(endPlate);
+const TIP_LOCAL = new THREE.Vector3(BELLOWS_X + BELLOWS_LEN + 0.08, SHAFT_Y, 0);   // shaft end, where the polisher handle is clamped
+const SHAFT_X0 = -0.45;
+const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, TIP_LOCAL.x - SHAFT_X0, 16), matSteel);
+shaft.rotation.z = Math.PI / 2; shaft.position.set((SHAFT_X0 + TIP_LOCAL.x) / 2, SHAFT_Y, 0); boom.add(shaft);
+const joint = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), matSteel); joint.position.copy(TIP_LOCAL); boom.add(joint);
+
+// LINAK cylinder: barrel on the turret, rod to the ear behind the pivot
+const CYL_BASE = new THREE.Vector3(-0.06, 0.19, 0);
+const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1, 16), M(0x3a3d40)); turret.add(barrel);
+const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 12), matSteel); turret.add(rod);
+function placeBetween(mesh, a, b) {
+  const d = b.clone().sub(a), len = d.length();
+  mesh.position.copy(a).addScaledVector(d, 0.5); mesh.scale.set(1, len, 1);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+}
+
+// Polisher: clamped to the shaft end and tilts with the boom. Built so that its
+// pad sits flat on the floor at CFG.boomFloorDeg.
+const Z = new THREE.Vector3(0, 0, 1);
+const tipAt = deg => PIVOT.clone().add(TIP_LOCAL.clone().applyAxisAngle(Z, deg * Math.PI / 180));
+const polRig = new THREE.Group(); polRig.position.copy(TIP_LOCAL); polRig.rotation.z = -CFG.boomFloorDeg * Math.PI / 180; boom.add(polRig);
+const BELL_AT = new THREE.Vector3(0.44, -(TURRET_Y + tipAt(CFG.boomFloorDeg).y), 0);   // pad centre, in the rig
+const bell = new THREE.Group(); bell.position.copy(BELL_AT); polRig.add(bell);
+const bSkirt = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.23, 0.09, 40), matConcrete); bSkirt.position.y = 0.065; bell.add(bSkirt);
+const bStep = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.03, 40), matConcrete); bStep.position.y = 0.125; bell.add(bStep);
+const bBody = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.14, 0.17, 40), matConcrete); bBody.position.y = 0.225; bell.add(bBody);
+const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.02, 40), M(0x3c3f42)); pad.position.y = 0.01; bell.add(pad);
+const padMark = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.022, 0.035), M(0xe0a33a)); pad.add(padMark);
+const glow = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.31, 48), new THREE.MeshBasicMaterial({ color: 0x23824b, transparent: true, opacity: 0, side: THREE.DoubleSide }));
+glow.rotation.x = -Math.PI / 2; glow.position.y = 0.004; bell.add(glow);
+const BELL_MOUNT = new THREE.Vector3(-0.2, 0.14, 0);   // handle joint on the bell's rear bracket
+const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.08), matSteel); bracket.position.set(-0.17, 0.12, 0); bell.add(bracket);
+for (const z of [-0.06, 0.06]) {   // transport wheels behind the bell
+  const wp = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.025, 16), matFrame); wp.rotation.x = Math.PI / 2; wp.position.set(-0.24, 0.035, z); bell.add(wp);
+}
+const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 10), matSteel); polRig.add(handle);
+placeBetween(handle, new THREE.Vector3(), BELL_AT.clone().add(BELL_MOUNT));
+
+// Pad centre height above the floor for a boom angle (same chain as the model)
+function padHeight(deg) {
+  const local = BELL_AT.clone().applyAxisAngle(Z, -CFG.boomFloorDeg * Math.PI / 180).add(TIP_LOCAL);
+  return TURRET_Y + PIVOT.y + local.applyAxisAngle(Z, deg * Math.PI / 180).y;
+}
+// Boom angle at the highest position: the angle that lifts the pad to polUpHeightM
+const BOOM_UP_DEG = (() => {
+  let lo = CFG.boomFloorDeg, hi = CFG.boomFloorDeg + 80;
+  for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (padHeight(m) < CFG.polUpHeightM) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+})();
+function boomDegFromLinak(mm) {
+  // Linear through the two measured points; below polUpMm it keeps rising (extrapolated)
+  const f = Math.min(1, (Math.max(mm, CFG.linakMm[0]) - CFG.polUpMm) / (CFG.polFloorMm - CFG.polUpMm));
+  return BOOM_UP_DEG + f * (CFG.boomFloorDeg - BOOM_UP_DEG);
+}
+
+// Trail of the estimated path
+const TRAIL_N = 2000, trailPos = new Float32Array(TRAIL_N * 3);
+const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3)); trailGeo.setDrawRange(0, 0);
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x2546a3 })); scene.add(trail);
+let trailCount = 0, pose = { x: 0, y: 0, th: 0 }, distance = 0, lastTrail = null;
+function resetPose() { pose = { x: 0, y: 0, th: 0 }; distance = 0; trailCount = 0; trailGeo.setDrawRange(0, 0); lastTrail = null; }
+
+
+// Batteries. Top: two tall packs inside the upper body, left and right, almost as high as
+// the body and hidden under its cover (photo 20261116_134054).
+// Bottom: pack low in the chassis between the tracks (photos 20261116_134132 / _134154).
+const ROOF_Y = HULL_Y0 + 0.325;
+const batteries = { top: [], bottom: [] };
+function batteryPack(len, h, w) {
+  const g = new THREE.Group();
+  const box = new THREE.Mesh(new THREE.BoxGeometry(len, h, w), M(0x2f3437)); g.add(box);
+  const level = new THREE.Mesh(new THREE.BoxGeometry(len * 0.9, 0.012, w * 0.35), new THREE.MeshBasicMaterial({ color: 0x23824b }));
+  level.position.y = h / 2 + 0.006; g.add(level);
+  const sticker = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.004, 0.07), M(0x7cd67a)); sticker.position.set(len * 0.3, h / 2 + 0.003, -w * 0.25); g.add(sticker);
+  g.userData.level = level;
+  return g;
+}
+for (const z of [-0.2, 0.2]) {
+  const b = batteryPack(0.42, 0.27, 0.16); b.position.set(-0.24, HULL_Y0 + 0.165, z); robot.add(b); batteries.top.push(b);
+}
+for (const z of [-0.1, 0.1]) {
+  const b = batteryPack(0.4, 0.15, 0.17); b.position.set(-0.08, 0.2, z); robot.add(b); batteries.bottom.push(b);
+}
+const BAT_TOP_TAG = new THREE.Vector3(-0.24, ROOF_Y + 0.04, 0), BAT_BOT_TAG = new THREE.Vector3(-0.08, 0.3, 0);
+function batteryColor(v) {
+  const f = (v - CFG.batV[0]) / (CFG.batV[1] - CFG.batV[0]);
+  return !(v > 1) ? 0x6b7075 : f < 0.2 ? 0xc62f2f : f < 0.4 ? 0xb7791f : 0x23824b;
+}
+
+// Arm angle arc on the deck around the turret: forward line, limit lines, and a fan
+// from forward to the current angle (left = counter-clockwise from above).
+const ARC_R = 0.62, ARC_Y = TURRET_Y + 0.025;
+const arcGroup = new THREE.Group(); arcGroup.position.set(TURRET_X, ARC_Y, 0); robot.add(arcGroup);
+const flat = g => { g.rotateX(-Math.PI / 2); return g; };   // XY ring -> lying on the deck, +angle = left
+const arcBase = new THREE.Mesh(flat(new THREE.RingGeometry(ARC_R - 0.02, ARC_R, 64, 1, -CFG.rotaryLimitR * Math.PI / 180, (CFG.rotaryLimitL + CFG.rotaryLimitR) * Math.PI / 180)),
+  new THREE.MeshBasicMaterial({ color: 0x8c9196, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
+arcGroup.add(arcBase);
+const fanMat = new THREE.MeshBasicMaterial({ color: 0x2546a3, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+let fan = new THREE.Mesh(new THREE.BufferGeometry(), fanMat); arcGroup.add(fan);
+let fanDeg = null;
+function rayLine(deg, color, len) {
+  const r = deg * Math.PI / 180;
+  const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(Math.cos(r) * len, 0, -Math.sin(r) * len)]);
+  return new THREE.Line(g, new THREE.LineBasicMaterial({ color }));
+}
+arcGroup.add(rayLine(0, 0x8c9196, ARC_R + 0.08));
+arcGroup.add(rayLine(CFG.rotaryLimitL, 0xc62f2f, ARC_R + 0.05));
+arcGroup.add(rayLine(-CFG.rotaryLimitR, 0xc62f2f, ARC_R + 0.05));
+const armRay = rayLine(0, 0x2546a3, ARC_R + 0.06); arcGroup.add(armRay);
+function updateArc(deg) {
+  if (fanDeg !== null && Math.abs(deg - fanDeg) < 0.3) return;
+  fanDeg = deg;
+  const r = deg * Math.PI / 180;
+  fan.geometry.dispose();
+  fan.geometry = flat(new THREE.CircleGeometry(ARC_R, 48, Math.min(0, r), Math.max(Math.abs(r), 0.001)));
+  armRay.geometry.setFromPoints([new THREE.Vector3(0, 0.001, 0), new THREE.Vector3(Math.cos(r) * (ARC_R + 0.06), 0.001, -Math.sin(r) * (ARC_R + 0.06))]);
+}
+updateArc(0);
+
+// ---- Sections: click a part (or a card) to focus it ----
+// Each mesh gets userData.sec and its own material copy, so the rest can be faded out.
+const SECTIONS = {
+  // show: parts kept solid while focused (the boom belongs to both the arm and the cylinder views)
+  drive:    { title: 'drive',    show: ['drive'],                        look: [0.0, 0.25, 0],  off: [1.7, 1.0, 2.3] },
+  arm:      { title: 'rotary',   show: ['arm', 'boom'],                  look: [TURRET_X + 0.15, 0.4, 0], off: [-0.02, 2.9, 0] },   // straight down, front up
+  cylinder: { title: 'cyl',      show: ['cylinder', 'boom', 'polisher'], look: [0.6, 0.45, 0], off: [0.3, 0.5, 3.0] },
+  polisher: { title: 'polisher', show: ['polisher'],                     look: null,            off: [1.3, 0.7, 1.5] },
+  battery:  { title: 'battery',  show: ['battery'],                      look: [-0.15, 0.35, 0], off: [-1.5, 1.6, 1.6] },
+};
+function tagSec(obj, sec) { obj.traverse(o => { o.userData.sec = sec; }); }
+tagSec(robot, 'drive');
+tagSec(turret, 'arm'); tagSec(boom, 'boom'); tagSec(arcGroup, 'arm');
+for (const m of Object.values(limitMarks)) tagSec(m, 'arm');
+tagSec(barrel, 'cylinder'); tagSec(rod, 'cylinder');
+tagSec(polRig, 'polisher'); tagSec(joint, 'polisher');
+batteries.top.concat(batteries.bottom).forEach(b => tagSec(b, 'battery'));
+const fadeable = [];
+robot.traverse(o => {
+  if (!o.isMesh && !o.isLine) return;
+  o.material = o.material.clone();
+  o.userData.baseOpacity = o.material.transparent ? o.material.opacity : 1;
+  o.userData.baseTransparent = o.material.transparent;
+  fadeable.push(o);
+});
+const lookGoal = LOOK_DEFAULT();
+function LOOK_DEFAULT() { return new THREE.Vector3(0.45, 0.45, 0); }
+function applyFade() {
+  for (const o of fadeable) {
+    const dim = focus && !SECTIONS[focus].show.includes(o.userData.sec);
+    o.material.transparent = dim || o.userData.baseTransparent;
+    o.material.opacity = dim ? 0.12 * (o.userData.baseOpacity || 1) : o.userData.baseOpacity;
+    o.material.depthWrite = !dim && !o.userData.baseTransparent;
+    o.material.needsUpdate = true;
+  }
+}
+function setFocus(sec) {
+  focus = sec && SECTIONS[sec] ? sec : null;
+  document.querySelectorAll('.card[data-sec]').forEach(c => c.classList.toggle('active', c.dataset.sec === focus));
+  $('detail').hidden = !focus; $('hint').hidden = !!focus;
+  applyFade(); resize();
+  if (focus) {
+    const sc = SECTIONS[focus];
+    if (sc.look) lookGoal.set(...sc.look);
+    flyTo(sc.off);
+    follow = true; $('b-follow').setAttribute('aria-pressed', true);
+    buildDetail();
+  } else {
+    lookGoal.copy(LOOK_DEFAULT()); flyTo([1.7, 1.2, 2.6]);
+  }
+}
+let flight = null;
+function flyTo(off) {
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const to = new THREE.Vector3(...off);
+  if (reduce) { camera.position.copy(controls.target).add(to); return; }
+  flight = { from: camera.position.clone().sub(controls.target), to, t0: performance.now(), dur: 650 };
+}
+document.querySelectorAll('.card[data-sec]').forEach(c => {
+  c.addEventListener('click', e => { if (e.target.closest('button')) return; setFocus(focus === c.dataset.sec ? null : c.dataset.sec); });
+  c.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFocus(focus === c.dataset.sec ? null : c.dataset.sec); } });
+});
+$('d-close').onclick = () => setFocus(null);
+addEventListener('keydown', e => { if (e.key === 'Escape') setFocus(null); });
+
+// Click in the 3D view: pick the part under the pointer (ignore drags)
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let downAt = null;
+function pick(ev) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(robot, true).find(h => h.object.isMesh && h.object.userData.sec &&
+    (!focus || h.object.material.opacity > 0.5));
+  if (!hit) return null;
+  const sec = hit.object.userData.sec;
+  return sec === 'boom' ? 'cylinder' : sec;   // the cylinder is what moves the boom
+}
+canvas.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  const sec = pick(e);
+  setFocus(sec && sec !== focus ? sec : null);
+});
+let hoverT = 0;
+canvas.addEventListener('pointermove', e => {
+  if (e.buttons || performance.now() - hoverT < 60) return;
+  hoverT = performance.now(); canvas.style.cursor = pick(e) ? 'pointer' : '';
+});
+
+// Detail panel: tiles + 60 s charts for the focused section
+const DETAIL = {
+  drive: d => ({
+    tiles: [[tr('sSpeed'), fx(d.vx, 2)], [tr('sTurn'), fx(d.wz, 2)],
+      [tr('left') + ' rpm', Math.round(CFG.fwdSignL * (d.cmdL || 0))], [tr('right') + ' rpm', Math.round(CFG.fwdSignR * (d.cmdR || 0))],
+      [tr('distance'), distance.toFixed(1) + ' m'], [tr('mode'), tr(d.mode) || d.mode]],
+    charts: [['vx', '--blue', tr('sSpeed'), v => v.toFixed(2)], ['wz', '--warn', tr('sTurn'), v => v.toFixed(2)]] }),
+  arm: d => ({
+    tiles: [[tr('armAngle'), (armDeg > 0.5 ? tr('left') + ' ' : armDeg < -0.5 ? tr('right') + ' ' : '') + Math.abs(armDeg).toFixed(1) + '°', 'wide'],
+      [tr('limL'), d.limL ? 'ON' : '–', d.limL ? 'bad' : ''], [tr('limR'), d.limR ? 'ON' : '–', d.limR ? 'bad' : ''],
+      [tr('command'), (d.rotary ?? 0) + ' %'], [tr('angleSpeed'), fx(d.rpm, 1) + ' rpm'],
+      [tr('encoder'), d.enc ?? '–'], [tr('calib'), cal.encL != null && cal.encR != null ? tr('calOk') : '–'],
+      [tr('encSpan'), cal.encL != null && cal.encR != null ? (Math.abs(cal.encL - cal.encR) / 4000 * 360).toFixed(1) + '°' : '–', 'wide']],
+    charts: [['arm', '--blue', tr('sArm'), v => v.toFixed(0)]] }),
+  cylinder: d => {
+    const ph = Math.max(0, padHeight(smooth.pitch));
+    return {
+      tiles: [[tr('cyl'), fx(d.linak, 1) + ' mm', 'wide'], [tr('padH'), d.linak > CFG.polFloorMm + 1 ? tr('onFloorPress') : ph < 0.005 ? tr('onFloor') : (ph * 100).toFixed(0) + ' cm'],
+        [tr('boomDeg'), (-smooth.pitch).toFixed(1) + tr('down')], [tr('endStops'), d.endIn ? tr('endIn') : d.endOut ? tr('endOut') : tr('none'), d.endIn || d.endOut ? 'warn' : ''],
+        [tr('adc'), d.linakRaw ?? '–']],
+      charts: [['linak', '--blue', tr('tLinak'), v => v.toFixed(0)], ['padH', '--ok', tr('sPad'), v => v.toFixed(0)]] };
+  },
+  polisher: d => {
+    const load = (d.polA || 0) / CFG.polRatedA * 100;
+    const [inv, invCls] = invState(d);
+    return {
+      tiles: [[tr('invState'), inv, 'wide ' + invCls],
+        [tr('tPolA'), fx(d.polA, 1)], [tr('loadPct'), load.toFixed(0) + ' %', load > 100 ? 'bad' : load > 80 ? 'warn' : ''],
+        [tr('power'), fx(d.polKW, 2) + ' kW'], [tr('peak'), stats.peakA.toFixed(1) + ' A'],
+        [tr('freq'), fx(d.polHz, 2) + ' Hz'], [tr('volt'), fx(d.polV, 1) + ' V'],
+        [tr('dcBus'), (d.polDcV ?? '–') + ' V'], [tr('temp'), (d.polTemp ?? '–') + ' °C', d.polTemp > 80 ? 'bad' : d.polTemp > 65 ? 'warn' : ''],
+        [tr('faultCode'), d.polFaultCode ? gaName(GA_FAULTS, d.polFaultCode) : tr('none'), d.polFaultCode ? 'bad' : ''],
+        [tr('alarmCode'), d.polAlarmCode ? gaName(GA_ALARMS, d.polAlarmCode) : tr('none'), d.polAlarmCode ? 'warn' : ''],
+        [tr('hours'), (d.polHours ?? '–') + ' h'], [tr('gaLink'), d.polOk ? tr('ok') : tr('noReply'), d.polOk ? 'ok' : 'bad']],
+      charts: [['polA', '--ok', tr('tPolA'), v => v.toFixed(1)], ['polKW', '--blue', tr('sKW'), v => v.toFixed(2)], ['polTemp', '--warn', tr('sTemp'), v => v.toFixed(0)]] };
+  },
+  battery: d => {
+    const cls = v => { const f = (v - CFG.batV[0]) / (CFG.batV[1] - CFG.batV[0]); return f < 0.2 ? 'bad' : f < 0.4 ? 'warn' : 'ok'; };
+    return {
+      tiles: [[tr('batTop'), fx(d.batT, 2) + ' V', cls(d.batT)], [tr('batBot'), fx(d.batB, 2) + ' V', cls(d.batB)],
+        [tr('diff'), fx((d.batT || 0) - (d.batB || 0), 2) + ' V', 'wide'],
+        [tr('minTop'), isFinite(stats.minT) ? stats.minT.toFixed(2) + ' V' : '–'], [tr('minBot'), isFinite(stats.minB) ? stats.minB.toFixed(2) + ' V' : '–']],
+      charts: [['batTavg', '--warn', tr('tBatAvg'), v => v.toFixed(2), BAT_MIN_SPAN_V], ['batBavg', '--ok', tr('tBatBAvg'), v => v.toFixed(2), BAT_MIN_SPAN_V]] };
+  },
+};
+let detailCharts = [];
+function buildDetail() {
+  if (!focus) return;
+  $('d-title').textContent = tr(SECTIONS[focus].title);
+  const spec = DETAIL[focus](S || {});
+  $('d-charts').innerHTML = spec.charts.map(([k, , label]) =>
+    `<div class="dchart"><div class="head"><span>${label}</span><b class="num" id="dv-${k}">–</b></div><canvas id="dc-${k}"></canvas></div>`).join('');
+  detailCharts = spec.charts;
+  renderDetail();
+}
+function renderDetail() {
+  if (!focus) return;
+  $('d-title').textContent = tr(SECTIONS[focus].title);
+  const spec = DETAIL[focus](S || {});
+  const esc = v => String(v).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  $('d-tiles').innerHTML = spec.tiles.map(([k, v, cls]) =>
+    `<div class="dtile ${cls || ''}"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+  spec.charts.forEach(([k, color, label, fmt, minSpan], i) => {
+    const lab = $('d-charts').children[i]?.querySelector('.head span'); if (lab) lab.textContent = label;
+    const pts = hist[k]; const v = $('dv-' + k); if (v) v.textContent = pts.length ? fmt(pts[pts.length - 1][1]) : '–';
+    const c = $('dc-' + k); if (c) drawSeries(c, pts, color, fmt, minSpan);
+  });
+}
+
+// Floating labels over the 3D view
+const tagEls = {};
+function tag3d(key) {
+  if (!tagEls[key]) { const el = document.createElement('div'); el.className = 'tag3d'; $('tags3d').appendChild(el); tagEls[key] = el; }
+  return tagEls[key];
+}
+const tmpV = new THREE.Vector3();
+function placeTag(key, localPos, html, cls, show) {
+  const el = tag3d(key);
+  if (!show) { el.hidden = true; return; }
+  tmpV.copy(localPos); robot.localToWorld(tmpV); tmpV.project(camera);
+  if (tmpV.z > 1) { el.hidden = true; return; }
+  el.hidden = false; el.className = 'tag3d ' + (cls || '');
+  el.style.left = ((tmpV.x + 1) / 2 * stage.clientWidth) + 'px'; el.style.top = ((1 - tmpV.y) / 2 * stage.clientHeight) + 'px';
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+}
+
+// Camera modes
+let follow = true, camOffset = new THREE.Vector3(2.6, 1.8, 2.4);
+const LOOK = new THREE.Vector3(0.45, 0.45, 0);   // camera aim in the robot frame (eases toward lookGoal)
+const lookAt = () => robot.localToWorld(LOOK.clone());
+function view(off) { camOffset.set(...off); controls.target.copy(lookAt()); camera.position.copy(controls.target).add(camOffset); }
+view([1.7, 1.2, 2.6]);
+$('b-follow').onclick = e => { follow = !follow; e.target.setAttribute('aria-pressed', follow); };
+$('b-side').onclick = () => view([0.001, 0.8, 3.6]);
+$('b-top').onclick = () => view([-0.01, 5.5, 0]);   // robot front points up on screen
+$('b-3d').onclick = () => view([1.7, 1.2, 2.6]);
+$('b-reset').onclick = resetPose;
+
+// With the detail panel open, render a wider frame and show its left part, so the
+// robot sits in the free space left of the panel.
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const d = focus && w > 640 ? $('detail').offsetWidth + 20 : 0;
+  renderer.setSize(w, h, false);
+  camera.aspect = (w + d) / h;
+  if (d) camera.setViewOffset(w + d, h, d, 0, w, h); else camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(stage); resize();
+
+let prev = performance.now(), padAngle = 0, lastCards = 0;
+const smooth = { yaw: 0, pitch: BOOM_UP_DEG };
+function frame(now) {
+  const dt = Math.min(0.1, (now - prev) / 1000); prev = now;
+  const fresh = S && now - lastRx < CFG.staleMs;
+  $('nodata').hidden = !!fresh;
+  document.body.classList.toggle('stale', !fresh);
+  if (S) {
+    $('link').className = 'pill ' + (fresh ? 'ok' : 'warn');
+    $('link').lastChild.textContent = fresh ? tr('live') + ' · ' + ($('link').dataset.src || '') : tr('stopped');
+  }
+  $('rate').textContent = rxTimes.filter(t => now - t < 1000).length + ' Hz';
+
+  if (fresh) {
+    // Pose from commanded speed (estimate, not odometry)
+    const vx = S.vx || 0, wz = S.wz || 0;
+    pose.th += wz * dt; pose.x += vx * Math.cos(pose.th) * dt; pose.y += vx * Math.sin(pose.th) * dt; distance += Math.abs(vx) * dt;
+    // Track belt speed per side (m/s), from motor rpm
+    const mps = Math.PI * 0.231 / (60 * 100);
+    const vL = CFG.fwdSignL * (S.cmdL || 0) * mps, vR = CFG.fwdSignR * (S.cmdR || 0) * mps;
+    sides[0].dist += vL * dt; sides[1].dist += vR * dt;
+    // Joints
+    const yawTarget = armDeg;
+    let dy = ((yawTarget - smooth.yaw + 540) % 360) - 180; smooth.yaw += dy * Math.min(1, dt * 12);
+    const pitchTarget = boomDegFromLinak(S.linak || 0);
+    smooth.pitch += (pitchTarget - smooth.pitch) * Math.min(1, dt * 10);
+    padAngle += (S.polHz || 0) * 2 * Math.PI * dt / 20; // shown slowed down
+  }
+  // Apply pose: world x = forward at start, z = -y (left positive in ROS -> -z here)
+  robot.position.set(pose.x, 0, -pose.y); robot.rotation.y = pose.th;
+  turret.rotation.y = smooth.yaw * Math.PI / 180;   // left (+) = counter-clockwise from above
+  boom.rotation.z = smooth.pitch * Math.PI / 180;
+  const padH = Math.max(0, padHeight(smooth.pitch));
+  $('padH').textContent = S && S.linak > CFG.polFloorMm + 1 ? tr('onFloorPress')
+    : padH < 0.005 ? tr('onFloor') : (padH * 100).toFixed(0) + ' cm';
+  $('boomDeg').textContent = (-smooth.pitch).toFixed(1) + tr('down');
+  pad.rotation.y = padAngle;
+  glow.material.opacity = S && S.polisher ? 0.25 + 0.5 * clamp((S.polA || 0) / CFG.polRatedA, 0, 1) : 0;
+  glow.material.color.set(S && S.polA > CFG.polRatedA * 0.8 ? 0xb7791f : 0x23824b);
+  const blink = Math.floor(now / 250) % 2 === 0;
+  limitMarks.L.material.color.set(S && S.limL && blink ? 0xff3b30 : 0x5a2222);
+  limitMarks.R.material.color.set(S && S.limR && blink ? 0xff3b30 : 0x5a2222);
+  // Arm angle arc, battery level strips, labels
+  updateArc(smooth.yaw);
+  const armTxt = (smooth.yaw > 0.5 ? tr('left') + ' ' : smooth.yaw < -0.5 ? tr('right') + ' ' : '') + Math.abs(smooth.yaw).toFixed(0) + '°';
+  const armR = smooth.yaw * Math.PI / 180;
+  placeTag('arm', new THREE.Vector3(TURRET_X + Math.cos(armR) * (ARC_R + 0.12), ARC_Y + 0.02, -Math.sin(armR) * (ARC_R + 0.12)),
+    `<b>${tr('armTag')}</b>${armTxt}`, S && (S.limL || S.limR) ? 'bad' : '', !!S && (!focus || focus === 'arm'));
+  for (const [key, packs, v, pos] of [['top', batteries.top, S && S.batT, BAT_TOP_TAG], ['bottom', batteries.bottom, S && S.batB, BAT_BOT_TAG]]) {
+    const col = batteryColor(v);
+    packs.forEach(b => b.userData.level.material.color.setHex(col));
+    const cls = col === 0xc62f2f ? 'bad' : col === 0xb7791f ? 'warn' : col === 0x23824b ? 'ok' : '';
+    placeTag('bat-' + key, pos, `<b>${tr(key === 'top' ? 'topBatTag' : 'botBatTag')}</b>${fx(v, 2)} V`, cls,
+      !!S && (focus === 'battery' || (!focus && key === 'top')));
+  }
+  if (focus === 'polisher') { scene.updateMatrixWorld(); lookGoal.copy(robot.worldToLocal(bell.getWorldPosition(new THREE.Vector3()))); }
+  LOOK.lerp(lookGoal, Math.min(1, dt * 6));
+  // LINAK cylinder visual
+  const a = CYL_BASE.clone(), b = PIVOT.clone().add(CYL_TOP_LOCAL.clone().applyAxisAngle(Z, boom.rotation.z));
+  const mid = a.clone().lerp(b, 0.55); placeBetween(barrel, a, mid); placeBetween(rod, mid, b);
+  // Belts and wheels
+  sides.forEach(sd => {
+    sd.lugs.forEach((m, i) => { const p = trackPoint(-sd.dist + i * LUG_P / sd.lugs.length, LUG_R); m.position.set(p[0], p[1], 0); m.rotation.z = p[2]; });
+    sd.wheels.forEach(([w, r]) => { w.rotation.z = -sd.dist / r; });
+  });
+  // Trail
+  if (fresh && (!lastTrail || Math.hypot(pose.x - lastTrail[0], pose.y - lastTrail[1]) > 0.03)) {
+    lastTrail = [pose.x, pose.y];
+    if (trailCount >= TRAIL_N) { trailPos.copyWithin(0, 3); trailCount = TRAIL_N - 1; }
+    trailPos.set([pose.x, 0.01, -pose.y], trailCount * 3); trailCount++;
+    trailGeo.setDrawRange(0, trailCount); trailGeo.attributes.position.needsUpdate = true;
+  }
+  $('o-pose').textContent = `x ${pose.x.toFixed(2)} m · y ${pose.y.toFixed(2)} m · θ ${(pose.th * 180 / Math.PI).toFixed(0)}°`;
+  $('o-dist').textContent = tr('dist', distance.toFixed(1));
+
+  if (follow) { robot.updateMatrixWorld(); const d = lookAt().sub(controls.target); controls.target.add(d); camera.position.add(d); }
+  if (flight) {
+    let k = Math.min(1, (now - flight.t0) / flight.dur); k = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    camera.position.copy(controls.target).add(flight.from.clone().lerp(flight.to, k));
+    if (k >= 1) flight = null;
+  }
+  controls.update(); renderer.render(scene, camera);
+  if (now - lastCards > 250) { lastCards = now; drawTrend('polA', '--ok', v => v.toFixed(1)); drawTrend('batTavg', '--warn', v => v.toFixed(2), BAT_MIN_SPAN_V); drawTrend('batBavg', '--blue', v => v.toFixed(2), BAT_MIN_SPAN_V); renderDetail(); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

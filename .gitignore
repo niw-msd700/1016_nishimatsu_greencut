@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+.DS_Store
+pc/serial_test_*.log
