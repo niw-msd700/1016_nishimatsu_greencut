@@ -183,7 +183,7 @@ def link_quality(bot, rep, n=300, gap=0.02, quiet=False):
     time.sleep(0.4)
     s0 = dict(bot.status)
     if "pcRx" not in s0:
-        rep.result("link quality (needs firmware with pcRx/pcErr)", None, "pcRx not in @status — upload the latest code.ino")
+        rep.result("link quality (needs firmware with pcRx/pcErr)", None, "pcRx not in @status — upload the latest firmware (pio run -t upload)")
         bot.state = keep
         return
     extra = 0   # @S lines sent; they count in pcRx too

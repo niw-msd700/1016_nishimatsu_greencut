@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <EEPROM.h>
 #include "sbus.h"
+#include "BumperSensor.h"
 
 
 // Message structs
@@ -22,8 +23,7 @@ struct LinakReading {
   float pos_mm;
 };
 
-// One GA500 Modbus read: first register and how many (declared here so the
-// Arduino-generated prototypes can see it)
+// One GA500 Modbus read: first register and how many
 struct Ga500Read {
   uint16_t reg;
   uint8_t count;
@@ -69,6 +69,11 @@ const int LIMIT_HIT_LEVEL = LOW;  // set HIGH if the switches are normally-close
 #define ENC_A 2
 #define ENC_B 3
 #define ENC_Z 18
+
+// Bumper contact switch: D10 (PB4 / PCINT4), LOW = contact. See BumperSensor.h.
+// Debounce: a bump counts after the line was quiet for this long.
+const uint16_t BUMPER_DEBOUNCE_MS = 30;
+BumperSensor g_bumper(BUMPER_DEBOUNCE_MS);
 
 
 // Tuning parameters
@@ -145,6 +150,8 @@ const bool DEBUG_LINAK = false;
 // Prints "[GA500] ..." after every polisher inverter poll (10 per second):
 // bytes received, raw hex, and the decoded values or why the reply was rejected.
 const bool DEBUG_GA500 = false;
+// Prints "[BUMPER] hit ..." for every accepted bump, for the sensitivity test.
+const bool DEBUG_BUMPER = true;
 
 const bool INVERT_LEFT_MOTOR = false;  // left driver: + rpm = crawler forward
 const bool INVERT_RIGHT_MOTOR = true;  // right driver: - rpm = crawler forward (mirrored)
@@ -277,6 +284,8 @@ static inline float clampAbs(float v, float maxAbs) {
   if (v < -maxAbs) return -maxAbs;
   return v;
 }
+
+void serial_tx_pump();  // defined below with the PC serial output
 
 // The ADC loops are the slowest part of loop(), so they also keep the PC
 // status line flowing (the UART TX buffer holds only 64 bytes).
@@ -1160,7 +1169,8 @@ void sendStatus(bool rcOk, bool pcOk) {
     ",vx=%s,wz=%s,polOk=%d,polA=%s,polHz=%s,polV=%s"
     ",linakRaw=%u,endIn=%d,endOut=%d"
     ",polRun=%d,polReady=%d,polFault=%d,polFaultCode=%u,polAlarmCode=%u"
-    ",polKW=%s,polDcV=%u,polTemp=%d,polHours=%lu,pcRx=%u,pcErr=%u\n",
+    ",polKW=%s,polDcV=%u,polTemp=%d,polHours=%lu,pcRx=%u,pcErr=%u"
+    ",bumper=%d,bumpN=%u\n",
     MODE_NAMES[g_mode], rcOk ? 1 : 0, pcOk ? 1 : 0, g_estopActive ? 1 : 0,
     (long)g_tgtLeftRpm, (long)g_tgtRightRpm, (long)g_cmdLeftRpm, (long)g_cmdRightRpm,
     g_rotaryPct, g_linearDir, g_polisherOn ? 1 : 0, sPos,
@@ -1170,7 +1180,8 @@ void sendStatus(bool rcOk, bool pcOk) {
     g_linak.raw_filt, digitalRead(PIN_END_IN), digitalRead(PIN_END_OUT),
     (g_polisherStatus & 0x01) ? 1 : 0, (g_polisherStatus & 0x04) ? 1 : 0, (g_polisherStatus & 0x08) ? 1 : 0,
     g_polisherFaultCode, g_polisherAlarmCode,
-    sPolKW, g_polisherDcV, g_polisherTempC, (unsigned long)g_polisherHours, g_pcRxCount, g_pcErrCount);
+    sPolKW, g_polisherDcV, g_polisherTempC, (unsigned long)g_polisherHours, g_pcRxCount, g_pcErrCount,
+    g_bumper.isPressed() ? 1 : 0, g_bumper.triggerCount());
   if (len > 0 && len < (int)sizeof(g_txBuf)) {
     g_txLen = len;
     g_txPos = 0;
@@ -1237,6 +1248,8 @@ void setup() {
   setupEncoder();
   loadEncoderFromEEPROM();
 
+  g_bumper.begin();
+
   set_son(SLAVE_1, true);
   delay(200);
   set_son(SLAVE_2, true);
@@ -1299,8 +1312,26 @@ void debug_limits() {
   Serial.println(g_rotaryPct);
 }
 
+// Bumper event, called from loop() outside the ISR, once per accepted bump.
+// Only logs for now. The response (e.g. reverse the rotary arm so the
+// polisher is not damaged, or stop the drive) goes here later.
+void on_bumper_hit() {
+  if (DEBUG_BUMPER) {
+    serial_tx_finish();
+    Serial.print("[BUMPER] hit #");
+    Serial.print(g_bumper.triggerCount());
+    Serial.print(" at ");
+    Serial.print(millis());
+    Serial.print(" ms, still pressed=");
+    Serial.println(g_bumper.isPressed() ? 1 : 0);
+  }
+}
+
 void loop() {
   serial_tx_pump();
+
+  // Bumper: the PCINT4 ISR only sets a flag; it is handled here
+  if (g_bumper.consumeTrigger()) on_bumper_hit();
 
   // Read SBUS
   if (sbus_rx.Read()) {

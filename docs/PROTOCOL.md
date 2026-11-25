@@ -133,6 +133,8 @@ One line, `@status,key=value,key=value,...` — all values from the same moment:
 | | `polDcV` | DC bus voltage, V |
 | | `polTemp` | Heatsink temperature, °C |
 | | `polHours` | Inverter cumulative operation time, h |
+| Bumper | `bumper` | `1` = bumper switch pressed now (D10 LOW) |
+| | `bumpN` | Bumps detected since power-up (debounced, one per contact; wraps at 65535) |
 
 New keys may be added to the end of the line in later versions — parse by key
 name, not by position.
