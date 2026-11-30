@@ -4,3 +4,4 @@ __pycache__/
 pc/serial_test_*.log
 .pio/
 .vscode/
+pc/speed_test_*.log

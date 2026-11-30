@@ -274,6 +274,7 @@ svg.dial text { font-family: var(--f-body); font-size: 10px; fill: var(--muted) 
         <div class="row"><span data-i18n="temp">フィン温度</span><span class="num" id="polTemp">– °C</span></div>
         <div class="row"><span data-i18n="invState">インバーター状態</span><span class="num" id="polState">–</span></div>
         <div class="row"><span data-i18n="gaLink">GA500 通信</span><span class="num" id="polOk">–</span></div>
+        <div class="row"><span data-i18n="bumper">バンパー</span><span class="num" id="bump">–</span></div>
       </div>
     </div>
 
@@ -328,7 +329,7 @@ const I18N = {
     polisher: 'ポリッシャー (GA500)', rated: '定格 9.6 A', freq: '周波数', volt: '電圧', gaLink: 'GA500 通信',
     power: '電力', temp: 'フィン温度', invState: 'インバーター状態', dcBus: '直流電圧', hours: '累積運転時間',
     invRun: '運転中', invReady: '準備完了', invNotReady: '準備未完了', invFault: f => `故障 ${f}`, invAlarm: a => `警告 ${a}`,
-    faultCode: '故障コード', alarmCode: '警告コード', sKW: '電力 (kW)', sTemp: 'フィン温度 (°C)',
+    faultCode: '故障コード', alarmCode: '警告コード', bumper: 'バンパー', bumpHit: '接触！', bumpFree: '正常', bumpNoSig: '信号なし', sKW: '電力 (kW)', sTemp: 'フィン温度 (°C)',
     MANUAL: '手動', AUTO: '自動', SAFE: '安全停止',
     waiting: 'データ待ち', serverLost: 'サーバー切断', stopped: 'データ停止', live: 'ライブ',
     estopOn: '非常停止 作動', estopOk: '非常停止 OK', moving: '走行中', still: '停止',
@@ -355,7 +356,7 @@ const I18N = {
     polisher: 'Polisher (GA500)', rated: 'rated 9.6 A', freq: 'Frequency', volt: 'Voltage', gaLink: 'GA500 link',
     power: 'Power', temp: 'Heatsink temp', invState: 'Inverter state', dcBus: 'DC bus', hours: 'Operation time',
     invRun: 'running', invReady: 'ready', invNotReady: 'not ready', invFault: f => `fault ${f}`, invAlarm: a => `warning ${a}`,
-    faultCode: 'Fault code', alarmCode: 'Warning code', sKW: 'Power (kW)', sTemp: 'Heatsink temp (°C)',
+    faultCode: 'Fault code', alarmCode: 'Warning code', bumper: 'Bumper', bumpHit: 'HIT!', bumpFree: 'clear', bumpNoSig: 'no signal', sKW: 'Power (kW)', sTemp: 'Heatsink temp (°C)',
     MANUAL: 'MANUAL', AUTO: 'AUTO', SAFE: 'SAFE',
     waiting: 'Waiting for data', serverLost: 'Server disconnected', stopped: 'Data stopped', live: 'LIVE',
     estopOn: 'E-STOP ACTIVE', estopOk: 'E-STOP OK', moving: 'moving', still: 'stopped',
@@ -395,6 +396,13 @@ const GA_FAULTS = { 2: 'Uv1', 3: 'Uv2', 4: 'Uv3', 5: 'SC', 6: 'GF', 7: 'oC', 8: 
 const GA_ALARMS = { 1: 'Uv', 2: 'ov', 3: 'oH', 4: 'oH2', 5: 'oL3', 6: 'oL4', 7: 'EF', 8: 'bb', 20: 'CE', 21: 'bUS', 22: 'CALL',
   23: 'oL1', 24: 'oL2', 34: 'oH3', 42: 'dnE', 52: 'HCA', 53: 'LT-1', 54: 'LT-2', 59: 'SToF', 66: 'TrPC', 67: 'LT-3', 68: 'LT-4' };
 const gaName = (map, c) => c ? `${map[c] || 'code'} (${c})` : '';
+// Bumper ring on the polisher: @status keys `bumper` (1 = pressed now, D10 LOW) and
+// `bumpN` (bumps since power-up). Firmware without the bumper has no such keys.
+function bumpState(d) {
+  if (d.bumper == null) return [tr('bumpNoSig'), ''];
+  const n = d.bumpN != null ? ` (${d.bumpN})` : '';
+  return d.bumper ? [tr('bumpHit') + n, 'bad'] : [tr('bumpFree') + n, 'ok'];
+}
 function invState(d) {
   if (!d.polOk) return [tr('noReply'), 'bad'];
   if (d.polFault) return [tr('invFault', gaName(GA_FAULTS, d.polFaultCode)), 'bad'];
@@ -519,6 +527,8 @@ function renderCards(d) {
   $('polOk').style.color = d.polOk ? 'var(--ok)' : 'var(--bad)';
   $('polKW').textContent = fx(d.polKW, 2) + ' kW';
   $('polTemp').textContent = (d.polTemp ?? '–') + ' °C';
+  const [bTxt, bCls] = bumpState(d);
+  $('bump').textContent = bTxt; $('bump').style.color = bCls ? `var(--${bCls})` : 'var(--muted)';
   const [inv, invCls] = invState(d);
   $('polState').textContent = inv; $('polState').style.color = invCls ? `var(--${invCls})` : '';
   pill('pol-state', d.polOk && d.polFault ? 'bad' : d.polisher ? 'ok' : '', d.polOk && d.polFault ? tr('invFault', '') : d.polisher ? tr('on') : tr('off'));
@@ -757,6 +767,18 @@ const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.02, 40), M(0
 const padMark = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.022, 0.035), M(0xe0a33a)); pad.add(padMark);
 const glow = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.31, 48), new THREE.MeshBasicMaterial({ color: 0x23824b, transparent: true, opacity: 0, side: THREE.DoubleSide }));
 glow.rotation.x = -Math.PI / 2; glow.position.y = 0.004; bell.add(glow);
+// Bumper sensor: rubber ring around the bottom edge of the bell, on short standoffs
+const BUMP_R = 0.262, BUMP_Y = 0.045;
+const matBump = M(0x1d1f21, { roughness: 0.95, metalness: 0 });
+const bumper = new THREE.Mesh(new THREE.TorusGeometry(BUMP_R, 0.02, 14, 64), matBump);
+bumper.rotation.x = Math.PI / 2; bumper.position.y = BUMP_Y; bell.add(bumper);
+const bumpStripe = new THREE.Mesh(new THREE.TorusGeometry(BUMP_R, 0.0205, 6, 64, Math.PI * 2), M(0xe0a33a, { roughness: 0.8 }));
+bumpStripe.scale.set(1, 1, 0.35); bumpStripe.rotation.x = Math.PI / 2; bumpStripe.position.y = BUMP_Y; bell.add(bumpStripe);
+for (let i = 0; i < 8; i++) {   // standoffs from the skirt to the ring
+  const a = i / 8 * Math.PI * 2 + Math.PI / 8;
+  const so = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.018, 0.022), matSteel);
+  so.position.set(Math.cos(a) * 0.235, BUMP_Y, Math.sin(a) * 0.235); so.rotation.y = -a; bell.add(so);
+}
 const BELL_MOUNT = new THREE.Vector3(-0.2, 0.14, 0);   // handle joint on the bell's rear bracket
 const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.08), matSteel); bracket.position.set(-0.17, 0.12, 0); bell.add(bracket);
 for (const z of [-0.06, 0.06]) {   // transport wheels behind the bell
@@ -969,7 +991,8 @@ const DETAIL = {
         [tr('dcBus'), (d.polDcV ?? '–') + ' V'], [tr('temp'), (d.polTemp ?? '–') + ' °C', d.polTemp > 80 ? 'bad' : d.polTemp > 65 ? 'warn' : ''],
         [tr('faultCode'), d.polFaultCode ? gaName(GA_FAULTS, d.polFaultCode) : tr('none'), d.polFaultCode ? 'bad' : ''],
         [tr('alarmCode'), d.polAlarmCode ? gaName(GA_ALARMS, d.polAlarmCode) : tr('none'), d.polAlarmCode ? 'warn' : ''],
-        [tr('hours'), (d.polHours ?? '–') + ' h'], [tr('gaLink'), d.polOk ? tr('ok') : tr('noReply'), d.polOk ? 'ok' : 'bad']],
+        [tr('hours'), (d.polHours ?? '–') + ' h'], [tr('gaLink'), d.polOk ? tr('ok') : tr('noReply'), d.polOk ? 'ok' : 'bad'],
+        [tr('bumper'), ...bumpState(d)]],
       charts: [['polA', '--ok', tr('tPolA'), v => v.toFixed(1)], ['polKW', '--blue', tr('sKW'), v => v.toFixed(2)], ['polTemp', '--warn', tr('sTemp'), v => v.toFixed(0)]] };
   },
   battery: d => {
@@ -1086,6 +1109,8 @@ function frame(now) {
   glow.material.opacity = S && S.polisher ? 0.25 + 0.5 * clamp((S.polA || 0) / CFG.polRatedA, 0, 1) : 0;
   glow.material.color.set(S && S.polA > CFG.polRatedA * 0.8 ? 0xb7791f : 0x23824b);
   const blink = Math.floor(now / 250) % 2 === 0;
+  matBump.color.set(S && S.bumper ? (blink ? 0xff3b30 : 0x7a1a1a) : 0x1d1f21);
+  matBump.emissive.set(S && S.bumper && blink ? 0x551010 : 0x000000);
   limitMarks.L.material.color.set(S && S.limL && blink ? 0xff3b30 : 0x5a2222);
   limitMarks.R.material.color.set(S && S.limR && blink ? 0xff3b30 : 0x5a2222);
   // Arm angle arc, battery level strips, labels

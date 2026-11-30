@@ -143,6 +143,8 @@ def demo_robot(hub: Hub):
             "linakRaw": int(linak / 155 * 1017), "endIn": int(linak < 8), "endOut": int(linak > 147),
             "polRun": int(polishing), "polReady": 1, "polFault": 0, "polFaultCode": 0,
             "polAlarmCode": 0, "polKW": round(pol_a * 0.19, 2), "polDcV": 312,
+            "bumper": int(polishing and t % 20 > 14 and t % 20 < 15.5),   # bumper touch near the end of the polish phase
+            "bumpN": int(t // 60) + int(polishing and t % 20 > 14),
             "polTemp": int(34 + 8 * min(t, 600) / 600 + (3 if polishing else 0)), "polHours": 1234 + int(t // 3600),
         }, "demo")
         time.sleep(0.04)
